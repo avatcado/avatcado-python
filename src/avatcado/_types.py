@@ -1,65 +1,51 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Union
+import sys
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Literal, Optional, Tuple, Union
 
-if TYPE_CHECKING:
+from avatcado._errors import ResponseError
+from avatcado._wire import WireResponse, optional, required
+
+if sys.version_info >= (3, 10):
+    from typing import TypeGuard
+else:
     from typing_extensions import TypeGuard
-
-
-def _require_key(data: Dict[str, Any], key: str, context: str) -> Any:
-    """``data[key]``, or a ``parse_error`` when the key is missing or ``data`` is no object."""
-    from avatcado._errors import AvatcadoError
-
-    if not isinstance(data, dict):
-        raise AvatcadoError(
-            f"Expected an object for {context} but received {type(data).__name__}",
-            code="parse_error",
-            status_code=0,
-        )
-    try:
-        return data[key]
-    except KeyError:
-        raise AvatcadoError(
-            f"Missing required field '{key}' in {context} response",
-            code="parse_error",
-            status_code=0,
-        )
 
 
 @dataclass
 class Company:
-    name: str
-    address: Optional[str]
+    name: str = field(repr=False)
+    address: Optional[str] = field(repr=False)
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> Company:
         return cls(
-            name=_require_key(data, "name", "Company"),
-            address=data.get("address"),
+            name=required(data, "name", "Company"),
+            address=optional(data, "address"),
         )
 
 
 @dataclass
 class VatValidationResult:
     valid: bool
-    vat_number: str
+    vat_number: str = field(repr=False)
     country_code: str
     company: Optional[Company]
-    consultation_number: Optional[str]
+    consultation_number: Optional[str] = field(repr=False)
     requested_at: str
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> VatValidationResult:
-        company_data = data.get("company")
+        company_data = optional(data, "company", dict)
         company = Company.from_dict(company_data) if company_data is not None else None
         return cls(
-            valid=_require_key(data, "valid", "VatValidationResult"),
-            vat_number=_require_key(data, "vat_number", "VatValidationResult"),
-            country_code=_require_key(data, "country_code", "VatValidationResult"),
+            valid=required(data, "valid", "VatValidationResult", bool),
+            vat_number=required(data, "vat_number", "VatValidationResult"),
+            country_code=required(data, "country_code", "VatValidationResult"),
             company=company,
-            consultation_number=data.get("consultation_number"),
-            requested_at=_require_key(data, "requested_at", "VatValidationResult"),
+            consultation_number=optional(data, "consultation_number"),
+            requested_at=required(data, "requested_at", "VatValidationResult"),
         )
 
 
@@ -88,7 +74,7 @@ class ResponseMeta:
     parameter order of earlier releases.
     """
 
-    request_id: str
+    request_id: str = field(repr=False)
     cached: Optional[bool] = None
     cached_at: Optional[str] = None
     stale: Optional[bool] = None
@@ -101,15 +87,15 @@ class ResponseMeta:
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> ResponseMeta:
         return cls(
-            request_id=_require_key(data, "request_id", "ResponseMeta"),
-            cached=data.get("cached"),
-            cached_at=data.get("cached_at"),
-            stale=data.get("stale"),
-            source_status=data.get("source_status"),
-            mode=data.get("mode"),
-            request_duration_ms=data.get("request_duration_ms"),
-            count=data.get("count"),
-            source=data.get("source"),
+            request_id=required(data, "request_id", "ResponseMeta"),
+            cached=optional(data, "cached", bool),
+            cached_at=optional(data, "cached_at"),
+            stale=optional(data, "stale", bool),
+            source_status=optional(data, "source_status"),
+            mode=optional(data, "mode"),
+            request_duration_ms=optional(data, "request_duration_ms", int),
+            count=optional(data, "count", int),
+            source=optional(data, "source"),
         )
 
 
@@ -128,21 +114,21 @@ class EoriValidationResult:
     """
 
     valid: bool
-    eori_number: str
+    eori_number: str = field(repr=False)
     country_code: str
     company: Optional[Company]
     requested_at: str
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> EoriValidationResult:
-        company_data = data.get("company")
+        company_data = optional(data, "company", dict)
         company = Company.from_dict(company_data) if company_data is not None else None
         return cls(
-            valid=_require_key(data, "valid", "EoriValidationResult"),
-            eori_number=_require_key(data, "eori_number", "EoriValidationResult"),
-            country_code=_require_key(data, "country_code", "EoriValidationResult"),
+            valid=required(data, "valid", "EoriValidationResult", bool),
+            eori_number=required(data, "eori_number", "EoriValidationResult"),
+            country_code=required(data, "country_code", "EoriValidationResult"),
             company=company,
-            requested_at=_require_key(data, "requested_at", "EoriValidationResult"),
+            requested_at=required(data, "requested_at", "EoriValidationResult"),
         )
 
 
@@ -155,7 +141,7 @@ class EoriResponseMeta:
     mode. Every field except ``request_id`` is ``None`` when the server omits it.
     """
 
-    request_id: str
+    request_id: str = field(repr=False)
     source: Optional[str] = None
     source_status: Optional[EoriSourceStatus] = None
     cached: Optional[bool] = None
@@ -167,14 +153,14 @@ class EoriResponseMeta:
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> EoriResponseMeta:
         return cls(
-            request_id=_require_key(data, "request_id", "EoriResponseMeta"),
-            source=data.get("source"),
-            source_status=data.get("source_status"),
-            cached=data.get("cached"),
-            stale=data.get("stale"),
-            cached_at=data.get("cached_at"),
-            mode=data.get("mode"),
-            request_duration_ms=data.get("request_duration_ms"),
+            request_id=required(data, "request_id", "EoriResponseMeta"),
+            source=optional(data, "source"),
+            source_status=optional(data, "source_status"),
+            cached=optional(data, "cached", bool),
+            stale=optional(data, "stale", bool),
+            cached_at=optional(data, "cached_at"),
+            mode=optional(data, "mode"),
+            request_duration_ms=optional(data, "request_duration_ms", int),
         )
 
 
@@ -189,14 +175,14 @@ class RateLimitInfo:
 
 
 @dataclass
-class ValidateResponse:
+class ValidateResponse(WireResponse):
     data: VatValidationResult
     meta: ResponseMeta
     rate_limit: RateLimitInfo
 
 
 @dataclass
-class EoriValidateResponse:
+class EoriValidateResponse(WireResponse):
     data: EoriValidationResult
     meta: EoriResponseMeta
     rate_limit: RateLimitInfo
@@ -223,11 +209,11 @@ class BatchItemMeta:
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> BatchItemMeta:
         return cls(
-            cached=data.get("cached"),
-            cached_at=data.get("cached_at"),
-            stale=data.get("stale"),
-            source_status=data.get("source_status"),
-            source=data.get("source"),
+            cached=optional(data, "cached", bool),
+            cached_at=optional(data, "cached_at"),
+            stale=optional(data, "stale", bool),
+            source_status=optional(data, "source_status"),
+            source=optional(data, "source"),
         )
 
 
@@ -241,8 +227,8 @@ class BatchErrorDetail:
     """
 
     code: str
-    message: str
-    vat_number: Optional[str] = None
+    message: str = field(repr=False)
+    vat_number: Optional[str] = field(default=None, repr=False)
 
 
 @dataclass
@@ -255,7 +241,7 @@ class BatchErrorMeta:
         will be removed in a future major version.
     """
 
-    vat_number: str
+    vat_number: str = field(repr=False)
 
 
 @dataclass
@@ -265,10 +251,10 @@ class BatchResultSuccess:
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> BatchResultSuccess:
-        meta_raw = data.get("meta")
-        meta_data: Dict[str, Any] = meta_raw if isinstance(meta_raw, dict) else {}
+        raw_meta = data.get("meta")
+        meta_data: Dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
         return cls(
-            data=VatValidationResult.from_dict(_require_key(data, "data", "BatchResultSuccess")),
+            data=VatValidationResult.from_dict(required(data, "data", "BatchResultSuccess", dict)),
             meta=BatchItemMeta.from_dict(meta_data),
         )
 
@@ -280,21 +266,21 @@ class BatchResultError:
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> BatchResultError:
-        error_data = _require_key(data, "error", "BatchResultError")
-        meta_raw = data.get("meta")
-        meta_data: Dict[str, Any] = meta_raw if isinstance(meta_raw, dict) else {}
+        error_data = required(data, "error", "BatchResultError", dict)
+        raw_meta = data.get("meta")
+        meta_data: Dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
         # Newer API versions echo the normalized VAT number inside ``error``; older
         # responses only carry it in the (now deprecated) ``meta`` object.
-        error_vat: Optional[str] = error_data.get("vat_number")
-        meta_vat: Optional[str] = meta_data.get("vat_number")
+        error_vat: Optional[str] = optional(error_data, "vat_number")
+        meta_vat: Optional[str] = optional(meta_data, "vat_number")
         if error_vat is not None:
             vat_number: str = error_vat
         else:
-            vat_number = _require_key(meta_data, "vat_number", "BatchErrorMeta")
+            vat_number = required(meta_data, "vat_number", "BatchErrorMeta")
         return cls(
             error=BatchErrorDetail(
-                code=_require_key(error_data, "code", "BatchErrorDetail"),
-                message=_require_key(error_data, "message", "BatchErrorDetail"),
+                code=required(error_data, "code", "BatchErrorDetail"),
+                message=required(error_data, "message", "BatchErrorDetail"),
                 vat_number=vat_number,
             ),
             meta=BatchErrorMeta(vat_number=meta_vat if meta_vat is not None else vat_number),
@@ -318,14 +304,35 @@ class BatchSummary:
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> BatchSummary:
         return cls(
-            total=_require_key(data, "total", "BatchSummary"),
-            succeeded=_require_key(data, "succeeded", "BatchSummary"),
-            failed=_require_key(data, "failed", "BatchSummary"),
+            total=required(data, "total", "BatchSummary", int),
+            succeeded=required(data, "succeeded", "BatchSummary", int),
+            failed=required(data, "failed", "BatchSummary", int),
         )
 
 
+def parse_batch(data: Dict[str, Any]) -> Tuple[List[BatchResult], BatchSummary]:
+    """The worker and synchronous route send the same item and summary shapes."""
+    results: List[BatchResult] = []
+    for item in required(data, "results", "Batch", list):
+        if not isinstance(item, dict) or ("data" in item) == ("error" in item):
+            raise ResponseError("Expected one outcome per batch item", code="parse_error")
+        if "data" in item:
+            results.append(BatchResultSuccess.from_dict(item))
+        else:
+            results.append(BatchResultError.from_dict(item))
+    summary = BatchSummary.from_dict(required(data, "summary", "Batch", dict))
+    succeeded = sum(is_batch_success(item) for item in results)
+    if (summary.total, summary.succeeded, summary.failed) != (
+        len(results),
+        succeeded,
+        len(results) - succeeded,
+    ):
+        raise ResponseError("Inconsistent batch summary", code="parse_error")
+    return results, summary
+
+
 @dataclass
-class BatchValidateResponse:
+class BatchValidateResponse(WireResponse):
     results: List[BatchResult]
     summary: BatchSummary
     meta: ResponseMeta
@@ -351,30 +358,30 @@ class VatRate:
     def from_dict(cls, data: Dict[str, Any]) -> VatRate:
         other_rates = [
             OtherRate(
-                rate=_require_key(r, "rate", "OtherRate"),
-                type=_require_key(r, "type", "OtherRate"),
+                rate=required(r, "rate", "OtherRate", float),
+                type=required(r, "type", "OtherRate"),
             )
-            for r in _require_key(data, "other_rates", "VatRate")
+            for r in required(data, "other_rates", "VatRate", list)
         ]
         return cls(
-            country_code=_require_key(data, "country_code", "VatRate"),
-            country_name=_require_key(data, "country_name", "VatRate"),
-            currency=_require_key(data, "currency", "VatRate"),
-            standard_rate=_require_key(data, "standard_rate", "VatRate"),
+            country_code=required(data, "country_code", "VatRate"),
+            country_name=required(data, "country_name", "VatRate"),
+            currency=required(data, "currency", "VatRate"),
+            standard_rate=required(data, "standard_rate", "VatRate", float),
             other_rates=other_rates,
-            updated_at=_require_key(data, "updated_at", "VatRate"),
+            updated_at=required(data, "updated_at", "VatRate"),
         )
 
 
 @dataclass
-class ListRatesResponse:
+class ListRatesResponse(WireResponse):
     data: List[VatRate]
     meta: ResponseMeta
     rate_limit: RateLimitInfo
 
 
 @dataclass
-class GetRateResponse:
+class GetRateResponse(WireResponse):
     data: VatRate
     meta: ResponseMeta
     rate_limit: RateLimitInfo
@@ -382,32 +389,35 @@ class GetRateResponse:
 
 @dataclass
 class AsyncValidateData:
-    request_id: str
+    request_id: str = field(repr=False)
     status: str
-    vat_number: str
+    vat_number: str = field(repr=False)
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> AsyncValidateData:
+        status = required(data, "status", "AsyncValidateData")
+        if status != "pending":
+            raise ResponseError("Unexpected async validation status", code="parse_error")
         return cls(
-            request_id=_require_key(data, "request_id", "AsyncValidateData"),
-            status=_require_key(data, "status", "AsyncValidateData"),
-            vat_number=_require_key(data, "vat_number", "AsyncValidateData"),
+            request_id=required(data, "request_id", "AsyncValidateData"),
+            status=status,
+            vat_number=required(data, "vat_number", "AsyncValidateData"),
         )
 
 
 @dataclass
 class AsyncMeta:
-    request_id: str
+    request_id: str = field(repr=False)
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> AsyncMeta:
         return cls(
-            request_id=_require_key(data, "request_id", "AsyncMeta"),
+            request_id=required(data, "request_id", "AsyncMeta"),
         )
 
 
 @dataclass
-class AsyncValidateResponse:
+class AsyncValidateResponse(WireResponse):
     data: AsyncValidateData
     meta: AsyncMeta
     rate_limit: RateLimitInfo
@@ -415,23 +425,23 @@ class AsyncValidateResponse:
 
 @dataclass
 class AsyncBatchRejectedItem:
-    vat_number: str
+    vat_number: str = field(repr=False)
     error_code: str
-    error_message: str
+    error_message: str = field(repr=False)
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> AsyncBatchRejectedItem:
-        error_data = _require_key(data, "error", "AsyncBatchRejectedItem")
+        error_data = required(data, "error", "AsyncBatchRejectedItem", dict)
         return cls(
-            vat_number=_require_key(data, "vat_number", "AsyncBatchRejectedItem"),
-            error_code=_require_key(error_data, "code", "AsyncBatchRejectedItem.error"),
-            error_message=_require_key(error_data, "message", "AsyncBatchRejectedItem.error"),
+            vat_number=required(data, "vat_number", "AsyncBatchRejectedItem"),
+            error_code=required(error_data, "code", "AsyncBatchRejectedItem.error"),
+            error_message=required(error_data, "message", "AsyncBatchRejectedItem.error"),
         )
 
 
 @dataclass
 class AsyncBatchData:
-    batch_id: Optional[str]
+    batch_id: Optional[str] = field(repr=False)
     status: str
     total: int
     accepted: int
@@ -439,18 +449,30 @@ class AsyncBatchData:
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> AsyncBatchData:
-        rejected_raw = _require_key(data, "rejected", "AsyncBatchData")
-        return cls(
-            batch_id=data.get("batch_id"),
-            status=_require_key(data, "status", "AsyncBatchData"),
-            total=_require_key(data, "total", "AsyncBatchData"),
-            accepted=_require_key(data, "accepted", "AsyncBatchData"),
+        rejected_raw = required(data, "rejected", "AsyncBatchData", list)
+        if "batch_id" not in data:
+            raise ResponseError(
+                "Missing required field 'batch_id' in async batch", code="parse_error"
+            )
+        batch = cls(
+            batch_id=optional(data, "batch_id"),
+            status=required(data, "status", "AsyncBatchData"),
+            total=required(data, "total", "AsyncBatchData", int),
+            accepted=required(data, "accepted", "AsyncBatchData", int),
             rejected=[AsyncBatchRejectedItem.from_dict(r) for r in rejected_raw],
         )
+        if batch.total == 0 or batch.total != batch.accepted + len(batch.rejected):
+            raise ResponseError("Inconsistent async batch", code="parse_error")
+        if batch.accepted:
+            if batch.status != "pending" or not (batch.batch_id and batch.batch_id.strip()):
+                raise ResponseError("Expected a pending batch with an ID", code="parse_error")
+        elif batch.status != "completed" or batch.batch_id is not None:
+            raise ResponseError("Expected a completed batch without an ID", code="parse_error")
+        return batch
 
 
 @dataclass
-class AsyncBatchValidateResponse:
+class AsyncBatchValidateResponse(WireResponse):
     data: AsyncBatchData
     meta: AsyncMeta
     rate_limit: RateLimitInfo

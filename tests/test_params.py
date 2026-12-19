@@ -143,13 +143,17 @@ POSTS: List[Tuple[str, Dict[str, Any], PostCall]] = [
 ]
 
 
+def post_reply(path: str, payload: Dict[str, Any]) -> httpx.Response:
+    return httpx.Response(202 if "/async" in path else 200, json=payload)
+
+
 class TestPostBodyFlags:
     @pytest.mark.parametrize(("path", "response", "call"), POSTS, ids=[p for p, _, _ in POSTS])
     @respx.mock(base_url=BASE_URL)
     def test_omits_both_flags_by_default(
         self, respx_mock: respx.MockRouter, path: str, response: Dict[str, Any], call: PostCall
     ) -> None:
-        route = respx_mock.post(path).mock(return_value=httpx.Response(200, json=response))
+        route = respx_mock.post(path).mock(return_value=post_reply(path, response))
         with Avatcado(MOCK_API_KEY) as client:
             call(client)
 
@@ -161,7 +165,7 @@ class TestPostBodyFlags:
     def test_sends_explicit_booleans(
         self, respx_mock: respx.MockRouter, path: str, response: Dict[str, Any], call: PostCall
     ) -> None:
-        route = respx_mock.post(path).mock(return_value=httpx.Response(200, json=response))
+        route = respx_mock.post(path).mock(return_value=post_reply(path, response))
         with Avatcado(MOCK_API_KEY) as client:
             call(client, cache=True, fallback=False)
             assert body(route)["cache"] is True
@@ -175,7 +179,7 @@ class TestPostBodyFlags:
     async def test_async_client_sends_explicit_booleans(
         self, respx_mock: respx.MockRouter, path: str, response: Dict[str, Any], call: PostCall
     ) -> None:
-        route = respx_mock.post(path).mock(return_value=httpx.Response(200, json=response))
+        route = respx_mock.post(path).mock(return_value=post_reply(path, response))
         async with AsyncAvatcado(MOCK_API_KEY) as client:
             await call(client)
             assert "cache" not in body(route)

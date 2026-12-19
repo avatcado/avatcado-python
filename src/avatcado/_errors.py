@@ -1,9 +1,12 @@
 from __future__ import annotations
 
-import math
+import re
 import time
 from email.utils import parsedate_to_datetime
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Literal, NoReturn, Optional
+
+if TYPE_CHECKING:
+    from avatcado._types import RateLimitInfo
 
 
 class AvatcadoError(Exception):
@@ -24,6 +27,18 @@ class AvatcadoError(Exception):
     the ``Retry-After`` header. It is ``None`` when the response carried none, and on
     client-side errors.
     """
+
+    # Preserve the explicit context fields from earlier SDKs without serializing them
+    # through vars(exc), exception.args or repr(exc).
+    __slots__ = (
+        "request_id",
+        "docs_url",
+        "details",
+        "vat_number",
+        "requester_vat_number",
+        "eori_number",
+        "rate_limit",
+    )
 
     def __init__(
         self,
@@ -47,9 +62,30 @@ class AvatcadoError(Exception):
         self.requester_vat_number = requester_vat_number
         self.eori_number: Optional[str] = None
         self.retry_after: Optional[float] = None
+        self.rate_limit: Optional[RateLimitInfo] = None
 
     def __str__(self) -> str:
         return self.message
+
+
+class NetworkError(AvatcadoError):
+    """The HTTP transport failed before the client obtained a response."""
+
+
+class RequestTimeoutError(NetworkError):
+    """An I/O timeout or the call budget expired."""
+
+
+class RequestCancelledError(AvatcadoError):
+    """A synchronous call observed its client's cancellation event."""
+
+
+class ResponseError(AvatcadoError):
+    """A response could not be decoded or did not match the operation."""
+
+
+class WebhookVerificationError(AvatcadoError):
+    """The webhook signature, timestamp or authenticated payload was invalid."""
 
 
 class AuthenticationError(AvatcadoError):
@@ -108,6 +144,11 @@ class RateLimitError(AvatcadoError):
             requester_vat_number=requester_vat_number,
         )
         self.retry_after = retry_after
+        self._burst_refusal = False
+        self.plan: Optional[Literal["free", "pro", "business"]] = None
+        self.limit: Optional[int] = None
+        self.resets_at: Optional[str] = None
+        self.upgrade_url: Optional[str] = None
 
 
 class UpstreamError(AvatcadoError):
@@ -151,19 +192,18 @@ def parse_retry_after(headers: Any) -> Optional[float]:
     from now. Anything else (text, a negative number, ``nan``, ``inf``) is ``None``.
     """
     raw = headers.get("retry-after") if hasattr(headers, "get") else None
-    if not isinstance(raw, str) or not raw.strip():
+    if not isinstance(raw, str) or len(raw) > 64:
+        return None
+    raw = raw.strip()
+    if raw.isascii() and raw.isdecimal():
+        return float(raw)
+    if not re.fullmatch(r"[A-Za-z]{3}, [0-9]{2} [A-Za-z]{3} [0-9]{4} [0-9:]{8} GMT", raw):
         return None
     try:
-        seconds = float(raw)
-    except ValueError:
-        try:
-            when = parsedate_to_datetime(raw)
-        except (TypeError, ValueError):
-            return None
+        when = parsedate_to_datetime(raw)
         return max(0.0, when.timestamp() - time.time())
-    if not math.isfinite(seconds) or seconds < 0:
+    except (TypeError, ValueError, OverflowError, OSError):
         return None
-    return seconds
 
 
 _AUTHENTICATION_CODES = frozenset(
@@ -182,112 +222,95 @@ _RATE_LIMIT_CODES = frozenset(["rate_limit_exceeded", "burst_limit_exceeded"])
 _UPSTREAM_CODES = frozenset(["upstream_unavailable", "upstream_member_state_unavailable"])
 
 
-def _raise_for_error(
-    status_code: int,
-    body: Any,
-    headers: Any,
-) -> None:
-    try:
-        _raise_classified(status_code, body, headers)
-    except AvatcadoError as error:
-        # Set after construction so the error classes keep their constructor signatures.
-        error_obj = body.get("error", body) if isinstance(body, dict) else None
-        eori_number = error_obj.get("eori_number") if isinstance(error_obj, dict) else None
-        if isinstance(eori_number, str):
-            error.eori_number = eori_number
-        if error.retry_after is None:
-            error.retry_after = parse_retry_after(headers)
-        raise
+# The API and intermediary error text can include input, credentials and response bodies.
+# Only fixed messages may flow into exception.args (also used by exception reporters).
+_MESSAGES = {
+    "invalid_vat_format": "Check the VAT number and country prefix.",
+    "invalid_eori_format": "Check the EORI number and country prefix.",
+    "invalid_json": "Send a JSON request body.",
+    "validation_error": "Check the request parameters.",
+    "missing_parameter": "A required request parameter is missing.",
+    "unauthorized": "Check the Avatcado API key.",
+    "key_revoked": "Use an active Avatcado API key.",
+    "forbidden": "This API key cannot perform this operation.",
+    "tier_insufficient": "The current plan does not include this operation.",
+    "burst_limit_exceeded": "Too many requests. Check retry_after before trying again.",
+    "rate_limit_exceeded": "The plan quota is exhausted. Check resets_at.",
+    "upstream_unavailable": "The registry is unavailable. Try again later.",
+    "upstream_member_state_unavailable": "VIES cannot reach the member state. Try again later.",
+    "not_found": "The requested resource was not found.",
+    "webhook_not_configured": "Configure and enable the webhook first.",
+    "internal_error": "The API encountered an internal error.",
+}
 
 
-def _raise_classified(
-    status_code: int,
-    body: Any,
-    headers: Any,
-) -> None:
-    error_obj: Dict[str, Any] = {}
-    meta: Dict[str, Any] = {}
+def _string(value: Any) -> Optional[str]:
+    return value if isinstance(value, str) else None
 
-    if isinstance(body, dict):
-        error_obj = body.get("error", body)
-        if not isinstance(error_obj, dict):
-            error_obj = {}
-        meta = body.get("meta", {})
-        if not isinstance(meta, dict):
-            meta = {}
 
-    message_raw = error_obj.get("message")
-    message: str = message_raw if isinstance(message_raw, str) else f"HTTP {status_code}"
-    code_raw = error_obj.get("code")
-    code: str = code_raw if isinstance(code_raw, str) else "unknown_error"
-    docs_url_raw = error_obj.get("docs_url")
-    docs_url: str = docs_url_raw if isinstance(docs_url_raw, str) else ""
-    details_raw = error_obj.get("details")
-    details: Optional[List[Dict[str, str]]] = (
-        details_raw if isinstance(details_raw, list) else None
-    )
-    vat_number: Optional[str] = error_obj.get("vat_number")
-    requester_vat_number: Optional[str] = error_obj.get("requester_vat_number")
-    validation_id: Optional[str] = meta.get("validation_id")
+def _raise_for_error(status_code: int, body: Any, headers: Any) -> NoReturn:
+    envelope = body if isinstance(body, dict) else {}
+    raw = envelope.get("error", envelope)
+    detail = raw if isinstance(raw, dict) else {}
+    meta = envelope.get("meta")
+    meta = meta if isinstance(meta, dict) else {}
 
-    request_id: Optional[str] = meta.get("request_id")
-    if request_id is None and hasattr(headers, "get"):
-        request_id = headers.get("x-request-id")
-
-    retry_after = parse_retry_after(headers)
-
-    if code in _AUTHENTICATION_CODES:
-        raise AuthenticationError(
-            message,
-            code=code,
-            status_code=status_code,
-            request_id=request_id,
-            docs_url=docs_url,
-            vat_number=vat_number,
-            requester_vat_number=requester_vat_number,
+    code = _string(detail.get("code")) or "unknown_error"
+    if not re.fullmatch(r"(?!(?:avat|vtly|whsec)_)[a-z][a-z_]{0,80}", code):
+        code = "unknown_error"
+    if status_code == 400 and detail.get("name") == "ZodError":
+        code = "validation_error"
+    message = _MESSAGES.get(code, f"Avatcado returned HTTP {status_code}.")
+    error: AvatcadoError
+    if code in _AUTHENTICATION_CODES or (code == "unknown_error" and status_code in (401, 403)):
+        error = AuthenticationError(message)
+    elif code in _VALIDATION_CODES:
+        error = ValidationError(message)
+    elif code in _RATE_LIMIT_CODES or (code == "unknown_error" and status_code == 429):
+        error = RateLimitError(message)
+        # A legacy top-level code is useful to callers, but cannot prove a write was refused.
+        error._burst_refusal = (
+            status_code == 429
+            and code == "burst_limit_exceeded"
+            and "error" in envelope
+            and "data" not in envelope
+            and bool((_string(detail.get("message")) or "").strip())
+            and bool((_string(meta.get("request_id")) or "").strip())
         )
-    if code in _VALIDATION_CODES:
-        raise ValidationError(
-            message,
-            code=code,
-            status_code=status_code,
-            request_id=request_id,
-            docs_url=docs_url,
-            details=details,
-            vat_number=vat_number,
-            requester_vat_number=requester_vat_number,
-        )
-    if code in _RATE_LIMIT_CODES:
-        raise RateLimitError(
-            message,
-            code=code,
-            status_code=status_code,
-            request_id=request_id,
-            docs_url=docs_url,
-            retry_after=retry_after,
-            vat_number=vat_number,
-            requester_vat_number=requester_vat_number,
-        )
-    if code in _UPSTREAM_CODES:
-        raise UpstreamError(
-            message,
-            code=code,
-            status_code=status_code,
-            request_id=request_id,
-            docs_url=docs_url,
-            retry_after=retry_after,
-            vat_number=vat_number,
-            requester_vat_number=requester_vat_number,
-            validation_id=validation_id,
-        )
-
-    raise AvatcadoError(
-        message,
-        code=code,
-        status_code=status_code,
-        request_id=request_id,
-        docs_url=docs_url,
-        details=details,
-        vat_number=vat_number,
-        requester_vat_number=requester_vat_number,
-    )
+        plan = detail.get("plan")
+        if plan in ("free", "pro", "business"):
+            error.plan = plan
+        limit = detail.get("limit")
+        if type(limit) is int and limit >= 0:
+            error.limit = limit
+        error.resets_at = _string(detail.get("resets_at"))
+        upgrade = _string(detail.get("upgrade_url"))
+        if upgrade in (
+            "https://avatcado.com/dashboard/billing",
+            "https://www.avatcado.com/dashboard/billing",
+        ):
+            error.upgrade_url = upgrade
+    elif code in _UPSTREAM_CODES:
+        error = UpstreamError(message, validation_id=_string(meta.get("validation_id")))
+    else:
+        error = AvatcadoError(message)
+    error.code = code
+    error.status_code = status_code
+    error.request_id = _string(meta.get("request_id")) or headers.get("x-request-id")
+    docs = f"https://docs.avatcado.com/errors/{code}"
+    if code in _MESSAGES and detail.get("docs_url") == docs:
+        error.docs_url = docs
+    error.vat_number = _string(detail.get("vat_number"))
+    error.requester_vat_number = _string(detail.get("requester_vat_number"))
+    error.eori_number = _string(detail.get("eori_number"))
+    issues = detail.get("details")
+    if isinstance(issues, list):
+        error.details = [
+            {"field": issue["field"], "message": issue["message"]}
+            for issue in issues
+            if isinstance(issue, dict)
+            and isinstance(issue.get("field"), str)
+            and isinstance(issue.get("message"), str)
+        ]
+    error.retry_after = parse_retry_after(headers)
+    raise error

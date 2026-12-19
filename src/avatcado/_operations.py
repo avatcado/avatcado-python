@@ -20,10 +20,6 @@ from avatcado._types import (
     AsyncMeta,
     AsyncValidateData,
     AsyncValidateResponse,
-    BatchResult,
-    BatchResultError,
-    BatchResultSuccess,
-    BatchSummary,
     BatchValidateResponse,
     EoriResponseMeta,
     EoriValidateResponse,
@@ -34,8 +30,9 @@ from avatcado._types import (
     ValidateResponse,
     VatRate,
     VatValidationResult,
-    _require_key,
+    parse_batch,
 )
+from avatcado._wire import required
 
 MAX_BATCH_SIZE = 50
 
@@ -92,8 +89,8 @@ def validate_call(
 def _validate_response(body: Dict[str, Any], response: httpx.Response) -> ValidateResponse:
     context = "ValidateResponse"
     return ValidateResponse(
-        data=VatValidationResult.from_dict(_require_key(body, "data", context)),
-        meta=ResponseMeta.from_dict(_require_key(body, "meta", context)),
+        data=VatValidationResult.from_dict(required(body, "data", context, dict)),
+        meta=ResponseMeta.from_dict(required(body, "meta", context, dict)),
         rate_limit=parse_rate_limit(response.headers),
     )
 
@@ -128,17 +125,12 @@ def validate_batch_call(
 
 def _batch_response(body: Dict[str, Any], response: httpx.Response) -> BatchValidateResponse:
     context = "BatchValidateResponse"
-    data = _require_key(body, "data", context)
-    results: List[BatchResult] = []
-    for item in _require_key(data, "results", context):
-        if "data" in item:
-            results.append(BatchResultSuccess.from_dict(item))
-        else:
-            results.append(BatchResultError.from_dict(item))
+    data = required(body, "data", context, dict)
+    results, summary = parse_batch(data)
     return BatchValidateResponse(
         results=results,
-        summary=BatchSummary.from_dict(_require_key(data, "summary", context)),
-        meta=ResponseMeta.from_dict(_require_key(body, "meta", context)),
+        summary=summary,
+        meta=ResponseMeta.from_dict(required(body, "meta", context, dict)),
         rate_limit=parse_rate_limit(response.headers),
     )
 
@@ -169,14 +161,14 @@ def _async_validate_response(
 ) -> AsyncValidateResponse:
     context = "AsyncValidateResponse"
     return AsyncValidateResponse(
-        data=AsyncValidateData.from_dict(_require_key(body, "data", context)),
-        meta=AsyncMeta.from_dict(_require_key(body, "meta", context)),
+        data=AsyncValidateData.from_dict(required(body, "data", context, dict)),
+        meta=AsyncMeta.from_dict(required(body, "meta", context, dict)),
         rate_limit=parse_rate_limit(response.headers),
     )
 
 
 def parse_async_validate(response: httpx.Response) -> AsyncValidateResponse:
-    return parse(response, _async_validate_response)
+    return parse(response, _async_validate_response, expected_status=202)
 
 
 # ---- POST /v1/validate/async/batch -----------------------------------------
@@ -201,14 +193,14 @@ def _async_batch_response(
 ) -> AsyncBatchValidateResponse:
     context = "AsyncBatchValidateResponse"
     return AsyncBatchValidateResponse(
-        data=AsyncBatchData.from_dict(_require_key(body, "data", context)),
-        meta=AsyncMeta.from_dict(_require_key(body, "meta", context)),
+        data=AsyncBatchData.from_dict(required(body, "data", context, dict)),
+        meta=AsyncMeta.from_dict(required(body, "meta", context, dict)),
         rate_limit=parse_rate_limit(response.headers),
     )
 
 
 def parse_async_validate_batch(response: httpx.Response) -> AsyncBatchValidateResponse:
-    return parse(response, _async_batch_response)
+    return parse(response, _async_batch_response, expected_status=202)
 
 
 # ---- GET /v1/rates ---------------------------------------------------------
@@ -220,12 +212,10 @@ def list_rates_call(request_id: Optional[str]) -> Call:
 
 def _list_rates_response(body: Dict[str, Any], response: httpx.Response) -> ListRatesResponse:
     context = "ListRatesResponse"
-    rates = _require_key(body, "data", context)
-    if not isinstance(rates, list):
-        raise TypeError("data is not a list")
+    rates = required(body, "data", context, list)
     return ListRatesResponse(
         data=[VatRate.from_dict(rate) for rate in rates],
-        meta=ResponseMeta.from_dict(_require_key(body, "meta", context)),
+        meta=ResponseMeta.from_dict(required(body, "meta", context, dict)),
         rate_limit=parse_rate_limit(response.headers),
     )
 
@@ -241,8 +231,8 @@ def get_rate_call(country_code: str, request_id: Optional[str]) -> Call:
 def _get_rate_response(body: Dict[str, Any], response: httpx.Response) -> GetRateResponse:
     context = "GetRateResponse"
     return GetRateResponse(
-        data=VatRate.from_dict(_require_key(body, "data", context)),
-        meta=ResponseMeta.from_dict(_require_key(body, "meta", context)),
+        data=VatRate.from_dict(required(body, "data", context, dict)),
+        meta=ResponseMeta.from_dict(required(body, "meta", context, dict)),
         rate_limit=parse_rate_limit(response.headers),
     )
 
@@ -265,8 +255,8 @@ def eori_validate_call(eori_number: str, cache: Optional[bool], request_id: Opti
 def _eori_response(body: Dict[str, Any], response: httpx.Response) -> EoriValidateResponse:
     context = "EoriValidateResponse"
     return EoriValidateResponse(
-        data=EoriValidationResult.from_dict(_require_key(body, "data", context)),
-        meta=EoriResponseMeta.from_dict(_require_key(body, "meta", context)),
+        data=EoriValidationResult.from_dict(required(body, "data", context, dict)),
+        meta=EoriResponseMeta.from_dict(required(body, "meta", context, dict)),
         rate_limit=parse_rate_limit(response.headers),
     )
 

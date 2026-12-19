@@ -4,7 +4,8 @@ import warnings
 
 import pytest
 
-from avatcado import Avatcado, AvatcadoError
+from avatcado import AsyncAvatcado, Avatcado, AvatcadoError
+from tests.conftest import MOCK_API_KEY
 
 
 class TestConfigResolution:
@@ -39,6 +40,19 @@ class TestConfigResolution:
         client = Avatcado("avat_live_key", base_url="https://custom.api.avatcado.com")
         assert client._config.base_url == "https://custom.api.avatcado.com"
         client.close()
+
+    @pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "[::1]"])
+    def test_http_loopback_is_supported(self, host: str) -> None:
+        base_url = f"http://{host}:8080"
+        with Avatcado(MOCK_API_KEY, base_url=base_url) as client:
+            assert client._config.base_url == base_url
+
+    @pytest.mark.parametrize("factory", [Avatcado, AsyncAvatcado])
+    @pytest.mark.parametrize("host", ["example.org", "localhost.example.org", "192.0.2.1"])
+    def test_http_requires_loopback(self, factory, host: str) -> None:
+        with pytest.raises(ValueError, match="HTTPS") as failed:
+            factory(MOCK_API_KEY, base_url=f"http://{host}:8080")
+        assert host not in str(failed.value)
 
     def test_custom_timeout(self) -> None:
         client = Avatcado("avat_live_key", timeout=5.0)

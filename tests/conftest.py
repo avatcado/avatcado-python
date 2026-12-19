@@ -2,6 +2,13 @@ from __future__ import annotations
 
 from typing import Any, Dict
 
+import pytest
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption("--gateway", action="store_true", help="Run the isolated gateway tests")
+
+
 MOCK_API_KEY = "avat_live_test123"
 BASE_URL = "https://api.avatcado.com"
 

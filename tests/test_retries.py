@@ -33,8 +33,8 @@ OK_ASYNC: Dict[str, Any] = {
 Outcome = Union[httpx.Response, Exception]
 
 
-def ok(body: Dict[str, Any]) -> httpx.Response:
-    return httpx.Response(200, json=body)
+def ok(body: Dict[str, Any], status: int = 200) -> httpx.Response:
+    return httpx.Response(status, json=body)
 
 
 def api_error(status: int, code: str, retry_after: Union[str, None] = None) -> httpx.Response:
@@ -231,36 +231,79 @@ class TestMaxRetries:
             httpx.ReadTimeout("timed out"),
             httpx.ConnectError("refused"),
             httpx.Response(502, text="Bad Gateway"),
+            api_error(503, "internal_error", "5"),
             httpx.Response(504, text="Gateway Timeout"),
         ],
-        ids=["timeout", "network", "502", "504"],
+        ids=["timeout", "network", "502", "503", "504"],
     )
     @respx.mock(base_url=BASE_URL)
     def test_post_is_not_retried_when_the_outcome_is_unknown(
         self, respx_mock: respx.MockRouter, sleeps: List[float], failure: Outcome
     ) -> None:
-        route = respx_mock.post("/v1/validate/async").mock(side_effect=[failure, ok(OK_ASYNC)])
+        route = respx_mock.post("/v1/validate/async").mock(
+            side_effect=[failure, ok(OK_ASYNC, 202)]
+        )
         with Avatcado(MOCK_API_KEY, max_retries=3) as client, pytest.raises(AvatcadoError):
             client.async_vat.validate("DE123456789")
 
         assert route.call_count == 1
 
     @respx.mock(base_url=BASE_URL)
-    def test_post_is_retried_when_nothing_was_processed(
+    def test_post_only_retries_explicit_burst_rejection(
         self, respx_mock: respx.MockRouter, sleeps: List[float]
     ) -> None:
         route = respx_mock.post("/v1/validate/async").mock(
             side_effect=[
                 api_error(429, "burst_limit_exceeded", "1"),
-                api_error(503, "internal_error", "5"),
-                ok(OK_ASYNC),
+                ok(OK_ASYNC, 202),
             ]
         )
         with Avatcado(MOCK_API_KEY, max_retries=2) as client:
             client.async_vat.validate("DE123456789")
 
-        assert route.call_count == 3
-        assert sleeps == [1.0, 5.0]
+        assert route.call_count == 2
+        assert sleeps == [1.0]
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {"code": "burst_limit_exceeded"},
+            {"error": {"code": "burst_limit_exceeded"}, "meta": {"request_id": "id"}},
+            {"error": {"code": "burst_limit_exceeded", "message": "slow down"}},
+            {
+                "error": {"code": "burst_limit_exceeded", "message": "slow down"},
+                "meta": {"request_id": " "},
+            },
+            {
+                "error": {"code": "burst_limit_exceeded", "message": " "},
+                "meta": {"request_id": "id"},
+            },
+            {
+                "error": {"code": "burst_limit_exceeded", "message": "slow down"},
+                "meta": {"request_id": "id"},
+                "data": {"sent": True},
+            },
+        ],
+    )
+    async def test_incomplete_429_never_repeats_a_webhook(
+        self, body: Dict[str, Any], sleeps: List[float]
+    ) -> None:
+        calls = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            calls.append(request)
+            return httpx.Response(
+                429, json=body, headers={"x-request-id": "header", "retry-after": "0"}
+            )
+
+        async with AsyncAvatcado(
+            MOCK_API_KEY, max_retries=1, transport=httpx.MockTransport(respond)
+        ) as client:
+            with pytest.raises(RateLimitError) as failed:
+                await client.webhooks.test()
+        assert failed.value.code == "burst_limit_exceeded"
+        assert len(calls) == 1
+        assert sleeps == []
 
     @respx.mock(base_url=BASE_URL)
     def test_same_request_id_on_every_attempt(

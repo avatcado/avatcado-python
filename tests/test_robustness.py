@@ -100,14 +100,15 @@ class TestMalformedSuccessBodies:
         call: SyncCall,
         body: Any,
     ) -> None:
+        status = 202 if "/async" in path else 200
         respx_mock.request(method, path).mock(
-            return_value=httpx.Response(200, json=body, headers=HEADERS)
+            return_value=httpx.Response(status, json=body, headers=HEADERS)
         )
         with Avatcado(MOCK_API_KEY) as client, pytest.raises(AvatcadoError) as exc_info:
             call(client)
 
         assert exc_info.value.code == "parse_error"
-        assert exc_info.value.status_code == 200
+        assert exc_info.value.status_code == status
         assert exc_info.value.request_id == "req_header"
 
     @pytest.mark.parametrize("body", [None, {}, {"data": "nope", "meta": {"request_id": "r"}}])
@@ -124,15 +125,16 @@ class TestMalformedSuccessBodies:
         call: AsyncCall,
         body: Any,
     ) -> None:
+        status = 202 if "/async" in path else 200
         respx_mock.request(method, path).mock(
-            return_value=httpx.Response(200, json=body, headers=HEADERS)
+            return_value=httpx.Response(status, json=body, headers=HEADERS)
         )
         async with AsyncAvatcado(MOCK_API_KEY) as client:
             with pytest.raises(AvatcadoError) as exc_info:
                 await call(client)
 
         assert exc_info.value.code == "parse_error"
-        assert exc_info.value.status_code == 200
+        assert exc_info.value.status_code == status
         assert exc_info.value.request_id == "req_header"
 
     @respx.mock(base_url=BASE_URL)
