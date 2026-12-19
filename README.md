@@ -139,7 +139,9 @@ def batch_outcomes(client):
 
 `None` above means an item failed. Read `item.error.code` and `item.error.vat_number` on a `BatchResultError`. `summary.succeeded` counts completed checks including `valid=False`. Continue using `is_batch_success(item)` for a positive type guard.
 
-`async_vat` queues work on the server. It is available on both clients and requires a live key, an enabled webhook and a paid plan. Test keys are rejected. Pro accepts 200 numbers per queued batch and Business accepts 1,000. Rejected items have `vat_number`, `error_code` and `error_message`. If all items are rejected, the batch is completed with `batch_id=None` and there is no callback. Otherwise the callback covers accepted items only.
+`async_vat` queues work on the server. It is available on both clients and requires a live key, an enabled webhook and a paid plan. Test keys are rejected. A 202 acknowledges submission only. For a single job, match `data.request_id` to the callback's `meta.request_id`. The submission's `meta.request_id` traces the HTTP call.
+
+Pro accepts 200 numbers per queued batch and Business accepts 1,000. Check `data.rejected` immediately for `vat_number`, `error_code` and `error_message`. The accepted count plus the number of rejected items must equal `data.total`. If any items were accepted, the status is `pending`. Match `data.batch_id` to the callback for those items. An all-rejected batch has status `completed` and `batch_id=None`. No callback follows.
 
 ### Webhook settings and deliveries
 
@@ -157,7 +159,7 @@ def batch_outcomes(client):
 
 ### Verify incoming events
 
-Pass the original HTTP body bytes and headers to `verify_webhook` before decoding or processing a callback. It checks the signature and rejects timestamps more than 300 seconds in the past or future. The verifier accepts canonical `X-Avatcado-*` headers and the legacy `X-Vatly-*` pair. Conflicting headers fail.
+Pass the original HTTP body bytes and headers to `verify_webhook` before decoding or processing a callback. It checks the signature and rejects timestamps more than 300 seconds in the past or future. Set `tolerance` to an integer from 0 to 300 seconds to narrow that window. The verifier accepts canonical `X-Avatcado-*` headers and the legacy `X-Vatly-*` pair. Conflicting headers fail.
 
 ```python
 from avatcado import WebhookTest, WebhookVerificationError, verify_webhook
@@ -193,7 +195,7 @@ Catch specific failures before the base `AvatcadoError`. Read `code`, `status_co
 `rate_limit` exposes `limit`, `remaining`, `reset`, `burst_limit`, `burst_remaining` and `retry_after`. Unsent headers give `None`. Client-side errors have no `rate_limit` object.
 
 - `timeout=30` is the HTTPX timeout in seconds for each I/O phase. Set `total_timeout=10` for one budget across attempts and delays. Async budgets cancel in-flight work. For synchronous access pass a `threading.Event` as `cancel_event`. Cancellation and deadlines are checked between blocking operations and response chunks. An already blocking call can finish later.
-- `max_retries=0` disables retries. When enabled, GET requests can retry timeouts, network errors, 502, 503 and 504 responses. Every method may retry an explicit `429 burst_limit_exceeded` rejection. Monthly quota failures never retry automatically. Request IDs serve tracing only. Check delivery history before repeating an ambiguous write.
+- `max_retries=0` disables retries. When enabled, GET requests can retry timeouts, network errors, 502, 503 and 504 responses. Every method may retry a `429` response with `error.code` set to `burst_limit_exceeded`, a nonblank `error.message` and `meta.request_id`, and no `data` field. Monthly quota failures never retry automatically. Request IDs serve tracing only. Check delivery history before repeating an ambiguous write.
 - `Retry-After` takes priority over randomized exponential backoff from 0.5 to 8 seconds. Delays over `max_retry_delay` (default 60 seconds) or outside the remaining budget surface the failure immediately.
 - `transport=` accepts an `httpx.BaseTransport` or `httpx.AsyncBaseTransport`. The client closes its transport. A custom transport receives complete requests and must protect credentials and query strings. `trust_env=False` disables HTTPX environment configuration. Redirects are rejected. Use `base_url` only for an endpoint you trust with your credentials.
 
@@ -202,5 +204,7 @@ Catch specific failures before the base `AvatcadoError`. Read `code`, `status_co
 The SDK targets Python 3.9 through 3.15. Prefer a maintained Python runtime for new applications. HTTPX is the HTTP dependency. Python 3.9 additionally uses typing-extensions. Public models are typed dataclasses with `py.typed` support.
 
 We use semantic versioning. Within a stable major release we preserve documented imports, method signatures and positional constructors. Before 1.0, incompatible changes require a minor release and migration notes. Deprecations are announced in the changelog with a replacement before removal. Use `item.error.vat_number` in place of deprecated `item.meta.vat_number`. Underscore-prefixed modules are internal.
+
+When upgrading from 0.7.0, change remote `base_url` overrides to HTTPS. Plain HTTP is supported only on `localhost`, `127.0.0.1` and `[::1]`. Proxies and mocks must preserve HTTP 202 for `async_vat` and HTTP 200 for other successful calls. An unexpected 2xx status or inconsistent batch now raises `ResponseError` with code `parse_error`.
 
 See [development and release checks](CONTRIBUTING.md), [security reporting](SECURITY.md) and the [MIT license](LICENSE).

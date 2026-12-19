@@ -88,7 +88,12 @@ def test_nonfinite_clocks_cannot_bypass_replay_checks(now):
         verify_webhook(BODY, sign(), SECRET, now=now)
 
 
-@pytest.mark.parametrize("tolerance", [float("inf"), float("nan"), -1, True])
+@pytest.mark.parametrize("tolerance", [0, 300])
+def test_tolerance_is_inclusive(tolerance):
+    verify_webhook(BODY, sign(), SECRET, now=NOW + tolerance, tolerance=tolerance)
+
+
+@pytest.mark.parametrize("tolerance", [float("inf"), float("nan"), -1, 301, True])
 def test_invalid_tolerance_cannot_disable_replay_checks(tolerance):
     with pytest.raises(ValueError):
         verify_webhook(BODY, sign(), SECRET, now=NOW, tolerance=tolerance)

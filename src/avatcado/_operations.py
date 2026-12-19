@@ -168,7 +168,7 @@ def _async_validate_response(
 
 
 def parse_async_validate(response: httpx.Response) -> AsyncValidateResponse:
-    return parse(response, _async_validate_response)
+    return parse(response, _async_validate_response, expected_status=202)
 
 
 # ---- POST /v1/validate/async/batch -----------------------------------------
@@ -200,7 +200,7 @@ def _async_batch_response(
 
 
 def parse_async_validate_batch(response: httpx.Response) -> AsyncBatchValidateResponse:
-    return parse(response, _async_batch_response)
+    return parse(response, _async_batch_response, expected_status=202)
 
 
 # ---- GET /v1/rates ---------------------------------------------------------

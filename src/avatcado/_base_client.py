@@ -13,6 +13,7 @@ from avatcado._config import AvatcadoConfig
 from avatcado._errors import (
     AvatcadoError,
     NetworkError,
+    RateLimitError,
     RequestCancelledError,
     RequestTimeoutError,
     ResponseError,
@@ -133,9 +134,16 @@ def _check_response(response: httpx.Response, call: Call) -> httpx.Response:
         raise
 
 
-def parse(response: httpx.Response, build: Callable[[Dict[str, Any], httpx.Response], T]) -> T:
+def parse(
+    response: httpx.Response,
+    build: Callable[[Dict[str, Any], httpx.Response], T],
+    *,
+    expected_status: int = 200,
+) -> T:
     """Construct a typed result. Keep rejected JSON, field values and parser errors private."""
     try:
+        if response.status_code != expected_status:
+            raise ResponseError("Unexpected HTTP success status", code="parse_error")
         body = decode_json(response.content)
         if not isinstance(body, dict) or "error" in body:
             raise ValueError("Expected success envelope")
@@ -156,7 +164,7 @@ def retry_delay(
     error: AvatcadoError, idempotent: bool, attempt: int, max_retry_delay: float
 ) -> Optional[float]:
     """Only a burst rejection is known to precede a write. A 503 may come from a proxy."""
-    rejected = error.status_code == 429 and error.code == "burst_limit_exceeded"
+    rejected = isinstance(error, RateLimitError) and error._burst_refusal
     transient = isinstance(error, NetworkError) or error.status_code in (502, 503, 504)
     if not rejected and not (idempotent and transient):
         return None

@@ -66,6 +66,8 @@ class AvatcadoConfig:
             or url.fragment
         ):
             raise ValueError("Use an absolute base URL without credentials, query or fragment")
+        if url.scheme == "http" and url.host not in ("localhost", "127.0.0.1", "::1"):
+            raise ValueError("Use HTTPS for non-loopback base URLs")
         for value in (timeout, total_timeout):
             if value is not None and (not math.isfinite(value) or value <= 0):
                 raise ValueError("Timeouts must be positive finite numbers")

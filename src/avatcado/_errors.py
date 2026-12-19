@@ -144,6 +144,7 @@ class RateLimitError(AvatcadoError):
             requester_vat_number=requester_vat_number,
         )
         self.retry_after = retry_after
+        self._burst_refusal = False
         self.plan: Optional[Literal["free", "pro", "business"]] = None
         self.limit: Optional[int] = None
         self.resets_at: Optional[str] = None
@@ -267,6 +268,15 @@ def _raise_for_error(status_code: int, body: Any, headers: Any) -> NoReturn:
         error = ValidationError(message)
     elif code in _RATE_LIMIT_CODES or (code == "unknown_error" and status_code == 429):
         error = RateLimitError(message)
+        # A legacy top-level code is useful to callers, but cannot prove a write was refused.
+        error._burst_refusal = (
+            status_code == 429
+            and code == "burst_limit_exceeded"
+            and "error" in envelope
+            and "data" not in envelope
+            and bool((_string(detail.get("message")) or "").strip())
+            and bool((_string(meta.get("request_id")) or "").strip())
+        )
         plan = detail.get("plan")
         if plan in ("free", "pro", "business"):
             error.plan = plan

@@ -395,9 +395,12 @@ class AsyncValidateData:
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> AsyncValidateData:
+        status = required(data, "status", "AsyncValidateData")
+        if status != "pending":
+            raise ResponseError("Unexpected async validation status", code="parse_error")
         return cls(
             request_id=required(data, "request_id", "AsyncValidateData"),
-            status=required(data, "status", "AsyncValidateData"),
+            status=status,
             vat_number=required(data, "vat_number", "AsyncValidateData"),
         )
 
@@ -447,6 +450,10 @@ class AsyncBatchData:
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> AsyncBatchData:
         rejected_raw = required(data, "rejected", "AsyncBatchData", list)
+        if "batch_id" not in data:
+            raise ResponseError(
+                "Missing required field 'batch_id' in async batch", code="parse_error"
+            )
         batch = cls(
             batch_id=optional(data, "batch_id"),
             status=required(data, "status", "AsyncBatchData"),
@@ -454,10 +461,13 @@ class AsyncBatchData:
             accepted=required(data, "accepted", "AsyncBatchData", int),
             rejected=[AsyncBatchRejectedItem.from_dict(r) for r in rejected_raw],
         )
-        if batch.total != batch.accepted + len(batch.rejected) or bool(batch.batch_id) != bool(
-            batch.accepted
-        ):
+        if batch.total == 0 or batch.total != batch.accepted + len(batch.rejected):
             raise ResponseError("Inconsistent async batch", code="parse_error")
+        if batch.accepted:
+            if batch.status != "pending" or not (batch.batch_id and batch.batch_id.strip()):
+                raise ResponseError("Expected a pending batch with an ID", code="parse_error")
+        elif batch.status != "completed" or batch.batch_id is not None:
+            raise ResponseError("Expected a completed batch without an ID", code="parse_error")
         return batch
 
 

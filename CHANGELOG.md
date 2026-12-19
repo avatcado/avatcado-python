@@ -12,7 +12,9 @@
 
 ### Changed
 
-- Writes only retry explicit burst-limit rejections. A 503 may arrive after a job has already been accepted. Automatic retries remain off by default.
+- Writes retry only for a complete `429 burst_limit_exceeded` error with a message, request ID and no `data` field. A 503 may arrive after a job has already been accepted. Automatic retries remain off by default.
+- Migrate remote `base_url` overrides to HTTPS. Both clients raise `ValueError` for plain HTTP outside `localhost`, `127.0.0.1` and `[::1]`. Webhook timestamp tolerance must be an integer from 0 to 300 seconds.
+- Update proxies and mocks to preserve HTTP 202 for `async_vat` and HTTP 200 for other successes. Unexpected 2xx statuses or mismatched job status, batch counts and ID now raise `ResponseError` with code `parse_error`. An all-rejected batch must have a null `batch_id`.
 - Errors use local messages and checked documentation links. Sensitive fields remain available through explicit attributes. Access logs omit request URLs containing tax identifiers.
 - Malformed boolean values, duplicate JSON keys, inconsistent batches and redirects fail closed.
 - The public test suite runs without credentials. Gateway checks require explicit opt-in and a loopback address. Public workflows verify candidates without permission to publish them.

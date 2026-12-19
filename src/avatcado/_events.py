@@ -169,6 +169,7 @@ def verify_webhook(
     """Verify a signed callback before decoding it.
 
     Pass the original HTTP body bytes and request headers. Times are Unix seconds.
+    The tolerance can narrow the five-minute window to as little as zero seconds.
     Leave now unset except in deterministic tests. A signature authenticates the
     timestamp and body. For deduplication use a signed job or batch ID. The delivery
     ID header is unsigned and changes on deliberate replay.
@@ -177,8 +178,8 @@ def verify_webhook(
         raise TypeError("Pass the unmodified HTTP body as bytes")
     if not isinstance(secret, str) or not secret.strip():
         raise ValueError("A webhook signing secret is required")
-    if type(tolerance) is not int or tolerance < 0:
-        raise ValueError("tolerance must be a nonnegative integer")
+    if type(tolerance) is not int or not 0 <= tolerance <= 300:
+        raise ValueError("tolerance must be an integer from 0 to 300 seconds")
     current = time.time() if now is None else now
     if not math.isfinite(current):
         raise ValueError("now must be finite")
