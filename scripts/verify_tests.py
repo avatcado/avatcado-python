@@ -15,6 +15,7 @@ REQUIRED = {
     "client",
     "config",
     "contract",
+    "development",
     "eori",
     "errors",
     "examples",
@@ -70,3 +71,4 @@ if __name__ == "__main__":
             check=True,
         )
         check(report)
+    subprocess.run([sys.executable, "-m", "mypy", "src", "examples", "scripts"], check=True)
