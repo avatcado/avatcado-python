@@ -1,5 +1,7 @@
 # Avatcado for Python
 
+<img src="https://www.avatcado.com/logo-512.png" width="64" height="64" alt="" />
+
 [![PyPI](https://img.shields.io/pypi/v/avatcado)](https://pypi.org/project/avatcado/)
 [![CI](https://github.com/avatcado/avatcado-python/actions/workflows/ci.yml/badge.svg)](https://github.com/avatcado/avatcado-python/actions/workflows/ci.yml)
 [![MIT license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
