@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.0
+
 ### Added
 
 - Both clients now expose all seven webhook configuration and delivery methods.

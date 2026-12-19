@@ -1,5 +1,6 @@
 """Public tests cannot select a production URL or consume a private credential."""
 
+import hashlib
 from pathlib import Path
 
 import pytest
@@ -40,11 +41,33 @@ def test_gateway_never_consumes_credentials(monkeypatch):
 
 def test_public_ci_never_injects_an_api_key():
     ci = Path(__file__).parents[1] / ".github" / "workflows" / "ci.yml"
-    assert "AVATCADO_TEST_API_KEY" not in ci.read_text()
+    text = ci.read_text()
+    assert "AVATCADO_TEST_API_KEY" not in text
+    assert "id-token: write" not in text
+    assert "gh-action-pypi-publish" not in text
 
 
 def test_release_event_cannot_publish_without_staging():
     workflow = Path(__file__).parents[1] / ".github" / "workflows" / "publish.yml"
-    text = workflow.read_text()
-    assert "id-token: write" not in text
-    assert "gh-action-pypi-publish" not in text
+    text = workflow.read_text(encoding="utf-8")
+    # Keep release, push and PR events out of the trusted publisher. Review
+    # workflow changes together with the independent publishing policy suite.
+    events, jobs = text.split("\njobs:\n")
+    assert "\non:\n  workflow_dispatch:\n" in events
+    for event in ("release", "push", "pull_request", "workflow_run", "workflow_call"):
+        assert "\n  " + event + ":" not in events
+    check, publish = jobs.split("\n  publish:\n")
+    assert "id-token: write" not in check
+    assert "gh-action-pypi-publish" not in check
+    assert "needs: verify" in publish
+    assert "environment: pypi" in publish
+    for job in (check, publish):
+        assert "github.ref_protected" in job
+        assert "vars.RELEASE_ENABLED == 'true'" in job
+        assert "github.actor_id == vars.RELEASE_ACTOR_ID" in job
+        assert "pypi.py authorize" in job
+    assert publish.count("id-token: write") == 1
+    assert "if: steps.stage.outputs.pending == 'true'" in publish
+    assert publish.index("pypi.py stage") < publish.index("gh-action-pypi-publish@")
+    expected = "191bc17756c70002c0f887c7a34c407652543fde750bbc6c05186ca2a412cfaa"
+    assert hashlib.sha256(text.encode("utf-8")).hexdigest() == expected

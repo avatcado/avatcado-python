@@ -33,7 +33,7 @@ with Avatcado(key) as client:
 
 Use `Avatcado()` to read the environment variable automatically. Pass `api_key=` to override it. Keep keys on the server. Legacy `vtly_` keys work too.
 
-**Release status**. This checkout includes changes since [PyPI 0.7.0](https://pypi.org/project/avatcado/0.7.0/). The first request above works with 0.7.0. Install this checkout with `python -m pip install .` to try the new webhook controls, verification helper, testing utilities and call budgets before their release.
+This guide covers 0.8.0. The first request also works with [0.7.0](https://pypi.org/project/avatcado/0.7.0/). Webhook controls, local verification, testing utilities and call budgets require 0.8.0 or later. Check [PyPI](https://pypi.org/project/avatcado/) for the latest available release.
 
 ## Decide what an answer means
 
@@ -205,6 +205,8 @@ The SDK targets Python 3.9 through 3.15. Prefer a maintained Python runtime for 
 
 We use semantic versioning. Within a stable major release we preserve documented imports, method signatures and positional constructors. Before 1.0, incompatible changes require a minor release and migration notes. Deprecations are announced in the changelog with a replacement before removal. Use `item.error.vat_number` in place of deprecated `item.meta.vat_number`. Underscore-prefixed modules are internal.
 
-When upgrading from 0.7.0, change remote `base_url` overrides to HTTPS. Plain HTTP is supported only on `localhost`, `127.0.0.1` and `[::1]`. Proxies and mocks must preserve HTTP 202 for `async_vat` and HTTP 200 for other successful calls. An unexpected 2xx status or inconsistent batch now raises `ResponseError` with code `parse_error`.
+### Migrating from 0.7.0 to 0.8.0
+
+Change remote `base_url` overrides to HTTPS. Plain HTTP is supported only on `localhost`, `127.0.0.1` and `[::1]`. Proxies and mocks must preserve HTTP 202 for `async_vat` and HTTP 200 for other successful calls. An unexpected 2xx status or inconsistent batch now raises `ResponseError` with code `parse_error`.
 
 See [development and release checks](CONTRIBUTING.md), [security reporting](SECURITY.md) and the [MIT license](LICENSE).
