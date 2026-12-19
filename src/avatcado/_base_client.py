@@ -4,6 +4,7 @@ import asyncio
 import json
 import random
 import time
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, TypeVar, Union
 
@@ -35,6 +36,7 @@ _BACKOFF_CAP = 8.0
 _clock = time.monotonic
 _sleep = time.sleep
 _async_sleep = asyncio.sleep
+_IO_ERRORS = (httpx.HTTPError, httpx.InvalidURL, OSError)
 
 
 @dataclass(frozen=True, repr=False)
@@ -114,9 +116,13 @@ def _attach_context(error: AvatcadoError, response: httpx.Response) -> AvatcadoE
     return error
 
 
-def _check_response(response: httpx.Response, call: Call) -> httpx.Response:
+def _check_response(
+    response: httpx.Response, call: Call, interrupted: Optional[AvatcadoError]
+) -> httpx.Response:
     response.extensions["avatcado.request_id"] = call.request_id
     if response.is_success:
+        if interrupted is not None:
+            raise _attach_context(interrupted, response)
         return response
     if response.is_redirect:
         raise _attach_context(
@@ -124,7 +130,8 @@ def _check_response(response: httpx.Response, call: Call) -> httpx.Response:
             response,
         )
     try:
-        body = decode_json(response.content)
+        # A partial error body cannot establish a burst refusal, even if it parses.
+        body = None if interrupted is not None else decode_json(response.content)
     except (ValueError, RecursionError):
         body = None
     try:
@@ -255,19 +262,38 @@ class _BudgetedStream(httpx.SyncByteStream):
         self._stream.close()
 
 
-def _send(http: httpx.Client, budget: _Budget) -> httpx.Response:
-    outgoing = budget.build(http)
-    if budget.deadline is None and budget.config.cancel_event is None:
-        return http.send(outgoing)
-    response = http.send(outgoing, stream=True)
+def _send(http: httpx.Client, budget: _Budget) -> Tuple[httpx.Response, Optional[AvatcadoError]]:
+    response = http.send(budget.build(http), stream=True)
     try:
         budget.remaining()
-        if isinstance(response.stream, httpx.SyncByteStream):
+        if (budget.deadline is not None or budget.config.cancel_event is not None) and isinstance(
+            response.stream, httpx.SyncByteStream
+        ):
             response.stream = _BudgetedStream(response.stream, budget)
         response.read()
-        return response
-    finally:
-        response.close()
+    except BaseException as exc:
+        # Cleanup must not mask cancellation or the original read error.
+        with suppress(Exception):
+            response.close()
+        if not isinstance(exc, _IO_ERRORS):
+            raise
+        return response, _transport_error(exc, budget.call)
+    return response, None
+
+
+async def _asend(
+    http: httpx.AsyncClient, budget: _Budget
+) -> Tuple[httpx.Response, Optional[AvatcadoError]]:
+    response = await http.send(budget.build(http), stream=True)
+    try:
+        await response.aread()
+    except BaseException as exc:
+        with suppress(Exception):
+            await response.aclose()
+        if not isinstance(exc, _IO_ERRORS):
+            raise
+        return response, _transport_error(exc, budget.call)
+    return response, None
 
 
 def request(http: httpx.Client, config: AvatcadoConfig, call: Call) -> httpx.Response:
@@ -275,13 +301,13 @@ def request(http: httpx.Client, config: AvatcadoConfig, call: Call) -> httpx.Res
     budget = _Budget(config, call)
     while True:
         try:
-            response = _send(http, budget)
-        except (httpx.HTTPError, httpx.InvalidURL, OSError) as exc:
+            response, interrupted = _send(http, budget)
+        except _IO_ERRORS as exc:
             failure = _transport_error(exc, call)
         else:
             budget.remaining()
             try:
-                return _check_response(response, call)
+                return _check_response(response, call, interrupted)
             except AvatcadoError as error:
                 failure = error
         delay = budget.delay(failure)
@@ -294,13 +320,13 @@ def request(http: httpx.Client, config: AvatcadoConfig, call: Call) -> httpx.Res
 async def _attempts(http: httpx.AsyncClient, budget: _Budget) -> httpx.Response:
     while True:
         try:
-            response = await http.send(budget.build(http))
-        except (httpx.HTTPError, httpx.InvalidURL, OSError) as exc:
+            response, interrupted = await _asend(http, budget)
+        except _IO_ERRORS as exc:
             failure = _transport_error(exc, budget.call)
         else:
             budget.remaining()
             try:
-                return _check_response(response, budget.call)
+                return _check_response(response, budget.call, interrupted)
             except AvatcadoError as error:
                 failure = error
         await _async_sleep(budget.delay(failure))

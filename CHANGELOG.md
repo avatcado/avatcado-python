@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Fixed
+
+- Both clients now preserve HTTP status and retry headers if the body stream fails. Incomplete 401 and 429 replies stop immediately. A partial response cannot authorize a write retry.
+- Stream and client cleanup failures no longer replace an active exception or cancellation.
+
 ## 0.8.0
 
 ### Added

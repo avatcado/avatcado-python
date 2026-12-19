@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import suppress
 from threading import Event
 from types import TracebackType
 from typing import Optional, Type
@@ -75,4 +76,8 @@ class Avatcado:
         exc_val: Optional[BaseException],
         exc_tb: Optional[TracebackType],
     ) -> None:
-        self.close()
+        if exc_type is None:
+            self.close()
+        else:
+            with suppress(Exception):
+                self.close()

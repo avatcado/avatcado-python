@@ -180,7 +180,7 @@ The [SQLite receiver](examples/webhook_receiver.py) records `ValidationCompleted
 
 ## Errors, limits and retries
 
-Catch specific failures before the base `AvatcadoError`. Read `code`, `status_code`, `request_id`, `docs_url`, `rate_limit` and `retry_after` for diagnosis. `status_code` is zero for transport failures. `details`, `vat_number`, `requester_vat_number` and `eori_number` may contain customer input. Keep these out of logs, traces and metric labels. Error messages are sanitized locally. Treat server-provided fields and raw JSON as untrusted.
+Catch specific failures before the base `AvatcadoError`. Read `code`, `status_code`, `request_id`, `docs_url`, `rate_limit` and `retry_after` for diagnosis. `status_code` is zero when no HTTP response was received. If a body read fails after headers arrive, both clients retain the status and retry information. An incomplete error body cannot authorize a burst retry. `details`, `vat_number`, `requester_vat_number` and `eori_number` may contain customer input. Keep these out of logs, traces and metric labels. Error messages are sanitized locally. Treat server-provided fields and raw JSON as untrusted.
 
 | Exception | Handling |
 | --- | --- |

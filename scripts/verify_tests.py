@@ -25,6 +25,7 @@ REQUIRED = {
     "release",
     "retries",
     "robustness",
+    "streams",
     "testing",
     "transport",
     "types",

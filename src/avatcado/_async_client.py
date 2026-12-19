@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import suppress
 from types import TracebackType
 from typing import Optional, Type
 
@@ -73,4 +74,8 @@ class AsyncAvatcado:
         exc_val: Optional[BaseException],
         exc_tb: Optional[TracebackType],
     ) -> None:
-        await self.close()
+        if exc_type is None:
+            await self.close()
+        else:
+            with suppress(Exception):
+                await self.close()
