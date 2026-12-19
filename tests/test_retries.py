@@ -231,9 +231,10 @@ class TestMaxRetries:
             httpx.ReadTimeout("timed out"),
             httpx.ConnectError("refused"),
             httpx.Response(502, text="Bad Gateway"),
+            api_error(503, "internal_error", "5"),
             httpx.Response(504, text="Gateway Timeout"),
         ],
-        ids=["timeout", "network", "502", "504"],
+        ids=["timeout", "network", "502", "503", "504"],
     )
     @respx.mock(base_url=BASE_URL)
     def test_post_is_not_retried_when_the_outcome_is_unknown(
@@ -246,21 +247,20 @@ class TestMaxRetries:
         assert route.call_count == 1
 
     @respx.mock(base_url=BASE_URL)
-    def test_post_is_retried_when_nothing_was_processed(
+    def test_post_only_retries_explicit_burst_rejection(
         self, respx_mock: respx.MockRouter, sleeps: List[float]
     ) -> None:
         route = respx_mock.post("/v1/validate/async").mock(
             side_effect=[
                 api_error(429, "burst_limit_exceeded", "1"),
-                api_error(503, "internal_error", "5"),
                 ok(OK_ASYNC),
             ]
         )
         with Avatcado(MOCK_API_KEY, max_retries=2) as client:
             client.async_vat.validate("DE123456789")
 
-        assert route.call_count == 3
-        assert sleeps == [1.0, 5.0]
+        assert route.call_count == 2
+        assert sleeps == [1.0]
 
     @respx.mock(base_url=BASE_URL)
     def test_same_request_id_on_every_attempt(

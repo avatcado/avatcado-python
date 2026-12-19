@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Both clients now expose all seven webhook configuration and delivery methods.
+- `verify_webhook` verifies the raw callback bytes and timestamp before returning typed event data. The SQLite example deduplicates replayed jobs.
+- `avatcado.testing` provides a scoped HTTP fake and synthetic webhook headers. Four runnable examples cover checkout decisions, async calls and callbacks.
+- Added injectable transports, `total_timeout`, synchronous cancellation, structured transport and parsing exceptions, quota information on errors and `raw` response envelopes.
+- Added shared HTTP fixtures, typed consumer checks and isolated wheel and source installation tests.
+
+### Changed
+
+- Writes only retry explicit burst-limit rejections. A 503 may arrive after a job has already been accepted. Automatic retries remain off by default.
+- Errors use local messages and checked documentation links. Sensitive fields remain available through explicit attributes. Access logs omit request URLs containing tax identifiers.
+- Malformed boolean values, duplicate JSON keys, inconsistent batches and redirects fail closed.
+- The public test suite runs without credentials. Gateway checks require explicit opt-in and a loopback address. Public workflows verify candidates without permission to publish them.
+
 ## 0.7.0
 
 EORI number checks, the `fallback` argument, opt-in retries, and fixes for request options the SDK could not send. No breaking changes; see "Changed" for two behaviours that differ from 0.6.0.
@@ -32,7 +49,7 @@ EORI number checks, the `fallback` argument, opt-in retries, and fixes for reque
 
 ## 0.6.0
 
-Meta now reports which registry answered and distinguishes cache hits from national-registry fallback. Additive — no breaking changes.
+Meta now reports which registry answered and distinguishes cache hits from national-registry fallback. Additive. no breaking changes.
 
 - `SourceStatus` is widened from `live | unavailable | degraded` to `live | cached | unavailable | degraded | fallback`. `"cached"` marks a plain cache hit (previously reported with `source_status` omitted); `"fallback"` means VIES was down for that member state and the national register answered. The old alias made `meta.source_status == "fallback"` a non-overlapping comparison under mypy `--strict`
 - `ResponseMeta` and `BatchItemMeta` gain `source`: the registry that produced the served data (`vies`, `hmrc`, `bfs`, `brreg`, `abr`, `test`, or a national registry id such as `anaf`, `ares`, `dgfip`, `kas`, `prh`, `vid`, `vmi` on fallback). It is a plain `Optional[str]`, not an enum, and `None` on responses from older API versions
@@ -45,19 +62,19 @@ Meta now reports which registry answered and distinguishes cache hits from natio
 
 ## 0.5.0
 
-Error responses now echo the submitted VAT request context. Additive — no breaking changes.
+Error responses now echo the submitted VAT request context. Additive. no breaking changes.
 
 - `AvatcadoError` (and every subclass) gains `vat_number` and `requester_vat_number`: the normalized VAT numbers from the failed request, echoed by the API on validation, rate-limit, upstream and server errors from the single-number validation endpoints (and on `tier_insufficient` / `webhook_not_configured` from the async endpoint). `None` on `unauthorized` / `forbidden` / `key_revoked`, on batch-level errors, when nothing was submitted, and on older API responses
 - `UpstreamError` gains `validation_id`: the identifier of the recorded failed validation attempt (`upstream_unavailable` / `upstream_member_state_unavailable` only; never in test mode)
 - `details` (list of `{"field", "message"}` dicts) is now part of the documented error schema for `validation_error` responses; its type is unchanged
 - Batch: `BatchErrorDetail` gains `vat_number` (normalized), read from the item's `error.vat_number` with a fallback to `meta.vat_number` for older responses (the new field also appears in `repr()` / `dataclasses.asdict()` output)
-- Batch: `BatchErrorMeta.vat_number` is **deprecated** — use `item.error.vat_number`. It remains populated (falling back to `error.vat_number` if the API omits it) and will be removed in a future major version
+- Batch: `BatchErrorMeta.vat_number` is **deprecated**. use `item.error.vat_number`. It remains populated (falling back to `error.vat_number` if the API omits it) and will be removed in a future major version
 - All exception constructors keep their existing positional parameter order; the new parameters are trailing optionals
 - Tests added for field-present, field-absent (older server) and batch fallback behaviour
 
 ## 0.4.0
 
-Rebrand from **Vatly** to **Avatcado**. This is a **breaking change** — there are no backward-compatible aliases.
+Rebrand from **Vatly** to **Avatcado**. This is a **breaking change**. there are no backward-compatible aliases.
 
 - Import package renamed: `import vatly` → `import avatcado`
 - Distribution renamed on PyPI: `vatly` → `avatcado` (a new, separate project)

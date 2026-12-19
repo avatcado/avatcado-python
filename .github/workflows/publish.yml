@@ -1,26 +1,32 @@
-name: Publish to PyPI
+name: Verify Python release artifacts
 
 on:
-  release:
-    types: [published]
+  workflow_dispatch:
 
+permissions:
+  contents: read
+
+# Manual verification only. No package credentials are available here.
 jobs:
-  publish:
-    runs-on: ubuntu-latest
-    permissions:
-      id-token: write
+  verify:
+    name: Verify distributions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          python-version: "3.12"
-
-      - name: Install build dependencies
-        run: pip install build
-
-      - name: Build package
-        run: python -m build
-
-      - name: Publish to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+      - name: Prepare offline consumer dependencies and the published baseline
+        run: |
+          python -m pip install build mypy
+          python -m pip download --only-binary=:all: --dest "$RUNNER_TEMP/deps" hatchling httpx typing-extensions
+          python -m pip download --only-binary=:all: --no-deps --dest "$RUNNER_TEMP/base" avatcado==0.7.0
+      - name: Build and verify both distributions
+        run: |
+          python -m build --outdir "$RUNNER_TEMP/dist"
+          python scripts/verify_release.py --artifacts "$RUNNER_TEMP/dist" \
+            --wheelhouse "$RUNNER_TEMP/deps" \
+            --baseline "$RUNNER_TEMP/base/avatcado-0.7.0-py3-none-any.whl"

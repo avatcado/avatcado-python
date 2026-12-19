@@ -1,410 +1,206 @@
-# avatcado
+# Avatcado for Python
 
-Official Python SDK for the [Avatcado](https://avatcado.com) VAT validation API. Validate EU, UK, Swiss, Norwegian, and Australian VAT/GST numbers, look up VAT rates by country, and check EORI numbers for the EU, Northern Ireland and Great Britain. See the full [API reference](https://docs.avatcado.com/api-reference).
+[![PyPI](https://img.shields.io/pypi/v/avatcado)](https://pypi.org/project/avatcado/)
+[![CI](https://github.com/avatcado/avatcado-python/actions/workflows/ci.yml/badge.svg)](https://github.com/avatcado/avatcado-python/actions/workflows/ci.yml)
+[![MIT license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-## Installation
+Validate VAT, Australian GST and EORI numbers, look up VAT rates, and receive queued results through signed webhooks. Both Python clients return typed dataclasses and raise the same exceptions.
 
-```bash
-pip install avatcado
+[Free account](https://www.avatcado.com/sign-up) · [API reference](https://docs.avatcado.com) · [Runnable examples](examples) · [Changelog](CHANGELOG.md)
+
+## First test request
+
+```sh
+python -m pip install avatcado
 ```
 
-## Quick Start
+Create a test key in the dashboard and set `AVATCADO_API_KEY` in your server environment. A test validation uses a synthetic result and consumes no validation quota.
 
 ```python
+import os
+
 from avatcado import Avatcado
 
-avatcado = Avatcado("avat_live_...")
+key = os.environ["AVATCADO_API_KEY"]
+if not key.startswith(("avat_test_", "vtly_test_")):
+    raise SystemExit("Use a test key for this example.")
 
-result = avatcado.vat.validate("NL123456789B01")
-print(result.data.valid)  # True
-if result.data.company:
-    print(result.data.company.name)
+with Avatcado(key) as client:
+    result = client.vat.validate("DE111111111")
+    assert result.meta.mode == "test"
+    print(result.data.valid)  # True
 ```
 
-## Usage
+Use `Avatcado()` to read the environment variable automatically. Pass `api_key=` to override it. Keep keys on the server. Legacy `vtly_` keys work too.
 
-### `avatcado.vat.validate()`
+**Release status**. This checkout includes changes since [PyPI 0.7.0](https://pypi.org/project/avatcado/0.7.0/). The first request above works with 0.7.0. Install this checkout with `python -m pip install .` to try the new webhook controls, verification helper, testing utilities and call budgets before their release.
 
-Validate a single VAT number.
+## Decide what an answer means
+
+A completed check can return `valid=False`. Bad input and service failures raise separate exceptions. A valid number can also have `company=None` when no details are published. Use `valid` to decide registration status.
+
+| Try this test number | Expected result | Example checkout action |
+| --- | --- | --- |
+| `DE111111111` | `valid=True` | Continue |
+| `DE222222222` | `valid=True`, no company details | Continue without relying on a company name |
+| `DE000000000` | `valid=False` | Offer to correct the number |
+| `DE123` | `ValidationError`, `invalid_vat_format` | Ask for the full number |
+| `DE999999999` | `UpstreamError` | Keep the order pending |
+| `DE555555555` | A stored answer during an outage | Review the age and source |
+| `RO555555555` | National register fallback on Pro and Business, outage on Free | Check whether domestic registration is sufficient |
+| `DE666666666` or `DE777777777` | Burst or monthly `RateLimitError` | Observe the retry delay or quota reset |
+
+The [checkout application](examples/checkout.py) shows each decision without contacting an API. Try `python examples/checkout.py --scenario outage` and `python examples/checkout.py --scenario invalid`. See all [test numbers](https://docs.avatcado.com/test-mode).
+
+## Exercise your code offline
+
+`FakeTransport` works with the normal clients and response parsers. Each instance has its own queue. An unexpected call fails immediately. `assert_done()` checks that every reply was used.
 
 ```python
-result = avatcado.vat.validate(
-    "NL123456789B01",
-    requester_vat_number="DE987654321",  # optional, for consultation number
-    cache=False,                          # optional, see "Cache and fallback"
-    fallback=False,                       # optional, see "Cache and fallback"
-    request_id="my-trace-id",            # optional, for request tracing
-)
+from avatcado import UpstreamError
+from avatcado.testing import FakeTransport
 
-print(result.data.valid)              # True
-print(result.data.vat_number)         # "NL123456789B01"
-print(result.data.country_code)       # "NL"
-print(result.data.company)            # Company(name="Example BV", address=...) or None
-print(result.data.consultation_number)  # None or string (EU/UK only; never on fallback)
-print(result.data.requested_at)       # "2026-03-18T12:00:00Z"
+fake = FakeTransport().vat("DE000000000", valid=False)
+fake.error(503, "upstream_unavailable")
 
-print(result.meta.request_id)         # "req_abc123"
-print(result.meta.source)             # "vies", "hmrc", ... or e.g. "anaf" on fallback
-print(result.meta.source_status)      # "live", "cached", "unavailable", "degraded", "fallback"
-print(result.meta.cached)             # True/False (None on older API versions)
-print(result.meta.stale)              # True/False (None on older API versions)
-print(result.meta.cached_at)          # ISO timestamp when cached, else None
+with fake.client() as client:
+    assert client.vat.validate("DE000000000").data.valid is False
+    try:
+        client.vat.validate("DE999999999")
+    except UpstreamError:
+        print("Check pending")
 
-print(result.rate_limit.remaining)    # 99
-print(result.rate_limit.burst_limit)  # int or None
+fake.assert_done()
 ```
 
-#### Source and fallback
-
-`meta.source` names the registry that produced the served data: `vies`, `hmrc`, `bfs`, `brreg`, `abr`, or `test` in test mode. When VIES is down for a member state, the API consults that country's national register before falling back to stale cache (Pro and Business plans); `source` then names the register (`anaf`, `ares`, `dgfip`, `fssr`, `furs`, `kbo`, `porezna`, `prh`, `rik`, `vid`) and `source_status` is `"fallback"`. `source` is a plain string, not an enum: new registers appear without an SDK release.
-
-| Scenario | `source_status` | `cached` | `stale` | `cached_at` |
-|---|---|---|---|---|
-| Fresh upstream result | `"live"` | `False` | `False` | `None` |
-| Cache hit (within 25-day TTL) | `"cached"` | `True` | `False` | set |
-| Upstream down, cached row within TTL served | `"unavailable"` | `True` | `False` | set |
-| Upstream down, row beyond TTL served | `"unavailable"` | `True` | `True` | set |
-| VIES returned a suspected false negative, prior row served | `"degraded"` | `True` | varies | set |
-| VIES down, national register answered | `"fallback"` | `False` | `False` | `None` |
-
-Fallback responses never carry a `consultation_number` (national registers cannot issue one, even with `requester_vat_number`), and `valid` there means the number is registered for domestic VAT. Some registers publish less than VIES: Latvia (`vid`) returns the company name only, so `company.address` is `None`, and Croatia (`porezna`) returns no company at all. The [supported countries page](https://docs.avatcado.com/supported-countries) lists every register. Fallback and stale responses count toward your quota because data was served; only `503` upstream errors are refunded. API versions that predate these fields omit them, in which case they are `None`.
-
-#### Cache and fallback
-
-Leave `cache` and `fallback` unset to get the API defaults. Both are on by default, and both switch off when you pass `requester_vat_number`, so a consultation number always comes from a fresh VIES or HMRC check.
-
-| Argument | Effect |
-|---|---|
-| `cache=False` | Skip the cache and ask the registry again |
-| `cache=True` with a requester | Accept a cached or stored result next to `requester_vat_number` |
-| `fallback=False` | Never answer a VIES outage from a national register |
-| `fallback=True` with a requester | Accept a national register answer, which carries no consultation number |
-
-`fallback` applies on Pro and Business plans and is ignored on Free. The same two arguments exist on `vat.validate_batch()`, `async_vat.validate()` and `async_vat.validate_batch()`.
+Use `fake.respond(method, path, json=..., status_code=..., headers=...)` for other operations. Optional `body=` and `query=` match the expected JSON object and query strings exactly. The [asynchronous example](examples/async_checks.py) exercises EORI and rates.
 
 ```python
-# A consultation number when VIES answers, the stored result when it does not
-result = avatcado.vat.validate(
-    "NL123456789B01",
-    requester_vat_number="DE987654321",
-    cache=True,
-)
+import asyncio
+
+from avatcado.testing import FakeTransport
+
+async def main():
+    fake = FakeTransport().vat("AU51824753556", valid=True)
+    async with fake.async_client() as client:
+        result = await client.vat.validate("AU51824753556")
+        assert result.data.valid
+    fake.assert_done()
+
+asyncio.run(main())
 ```
 
-### `avatcado.vat.validate_batch()`
+For network I/O use `async with AsyncAvatcado() as client` and await the same resource methods. Reuse a client for connection pooling. Outside a context manager call `client.close()` or `await client.close()`.
 
-Validate up to 50 VAT numbers in a single request.
+## Method reference
+
+All operations accept the keyword argument `request_id` for tracing. Use an opaque identifier free of customer data. Every API response exposes `meta.request_id`, `rate_limit` and the parsed envelope in `raw`, including fields added after this release.
+
+| Client method | What it returns |
+| --- | --- |
+| `vat.validate(number)` | `ValidateResponse` with `data.valid`, `data.company`, `data.consultation_number` and registry metadata |
+| `vat.validate_batch(numbers)` | `BatchValidateResponse` with ordered `results` and `summary` for up to 50 numbers on Pro or Business |
+| `eori.validate(number, cache=False)` | `EoriValidateResponse` with EORI-specific data and metadata. Omit `cache` to use the service default |
+| `rates.list()` | `ListRatesResponse` with a list in `data` and `meta.count` |
+| `rates.get("NL")` | `GetRateResponse` with `data.standard_rate`, `data.other_rates`, currency and update date |
+| `async_vat.validate(number)` | `AsyncValidateResponse` with a pending job ID in `data.request_id` |
+| `async_vat.validate_batch(numbers)` | `AsyncBatchValidateResponse` with `data.batch_id`, `total`, `accepted` and `rejected` |
+
+Australian GST checks use `vat.validate("AU51824753556")`. The API also accepts the `ABN` prefix. EORI supports EU, XI and GB numbers. For Greece the EORI response uses `GR` even if the request used `EL`. `NL111111111`, `NL000000000` and `NL999999999` exercise success, invalid and unavailable EORI outcomes in test mode.
+
+### Requester, cache and fallback
+
+All four VAT methods accept `requester_vat_number`, `cache` and `fallback` as keyword arguments. `None` omits an option. `True` and `False` are sent explicitly. The service normally uses caching and, on eligible plans, national register fallback. A requester turns both off by default. Pass `cache=True` to allow stored answers or `fallback=True` to allow a national register answer alongside a requester.
+
+Without a requester, `cache=False` skips the initial cache lookup. A stored result may still be served during an outage. Inspect the metadata before relying on a result.
+
+| `meta.source_status` | Meaning |
+| --- | --- |
+| `live` | A fresh lookup. Check `meta.source` for `vies`, `hmrc`, `abr` or another registry |
+| `cached` | A cache hit. `cached_at` identifies the stored check |
+| `unavailable` | The registry was unavailable. A stored result was served. Inspect `stale` |
+| `degraded` | A prior row was used after a suspected false negative |
+| `fallback` | An eligible national register answered during a VIES outage |
+
+A fresh VIES consultation requires `source == "vies"`, `source_status == "live"` and a returned `data.consultation_number`. A national register cannot supply a VIES consultation number. An omitted number stays `None`. EORI and per-item batch metadata are separate types. Older deployments may omit optional fields.
+
+### Mixed batches and queued checks
 
 ```python
-from avatcado import is_batch_success
+from avatcado import BatchResultSuccess
 
-result = avatcado.vat.validate_batch(
-    ["NL123456789B01", "DE987654321", "XX000"],
-    requester_vat_number="DE987654321",  # optional
-    cache=False,                          # optional
-    fallback=False,                       # optional
-    request_id="my-trace-id",            # optional
-)
-
-print(result.summary.total)      # 3
-print(result.summary.succeeded)  # 2
-print(result.summary.failed)     # 1
-
-for item in result.results:
-    if is_batch_success(item):
-        print(f"{item.data.vat_number} is {'valid' if item.data.valid else 'invalid'}")
-    else:
-        print(f"{item.error.vat_number} failed: {item.error.message}")
+def batch_outcomes(client):
+    batch = client.vat.validate_batch(["NL123456789B01", "DE987654321"])
+    return [
+        item.data.valid if isinstance(item, BatchResultSuccess) else None
+        for item in batch.results
+    ]
 ```
 
-> `item.meta.vat_number` is deprecated as of 0.5.0: use `item.error.vat_number`. It remains populated for backward compatibility.
+`None` above means an item failed. Read `item.error.code` and `item.error.vat_number` on a `BatchResultError`. `summary.succeeded` counts completed checks including `valid=False`. Continue using `is_batch_success(item)` for a positive type guard.
 
-### `avatcado.async_vat.validate()`
+`async_vat` queues work on the server. It is available on both clients and requires a live key, an enabled webhook and a paid plan. Test keys are rejected. Pro accepts 200 numbers per queued batch and Business accepts 1,000. Rejected items have `vat_number`, `error_code` and `error_message`. If all items are rejected, the batch is completed with `batch_id=None` and there is no callback. Otherwise the callback covers accepted items only.
 
-Submit a VAT number for async validation. Results are delivered via [webhook](https://docs.avatcado.com/webhooks). Requires a Pro or Business plan and a configured webhook URL.
+### Webhook settings and deliveries
 
-"Async" here names the API's queued endpoints, not Python's `async`: `async_vat` is a blocking call on `Avatcado` and an awaitable on `AsyncAvatcado`.
+**These operations affect the account even with a test key.** Pro and Business can manage a callback URL. The URL must use HTTPS. Configuration responses include the signing secret. Never log the entire configuration, a delivery detail or a raw payload.
+
+| Method under `client.webhooks` | Returned `data` and effect |
+| --- | --- |
+| `get_config()` | `WebhookConfig` with URL, signing secret, enabled flag and creation time |
+| `set_config(url, enabled=False)` | Create or replace settings. Omitting `enabled` enables delivery even on an update |
+| `delete_config()` | Remove the configuration. Inspect `deleted` |
+| `test()` | Send a test event. Inspect `success`, `status_code` and `duration_ms` even after HTTP 200 |
+| `list_deliveries(limit=20, status="failed")` | Newest first. Limit 1 to 50. Omit `status` for all or filter by `success` or `failed`. Pass `cursor=page.data.next_cursor` while it is present |
+| `get_delivery(delivery_id)` | Summary plus stored request payload, headers and receiver response. The stored JSON may have a different key order |
+| `replay_delivery(delivery_id)` | Redeliver the stored payload to the **current** URL with a new delivery ID and signature. Inspect `data.success` |
+
+### Verify incoming events
+
+Pass the original HTTP body bytes and headers to `verify_webhook` before decoding or processing a callback. It checks the signature and rejects timestamps more than 300 seconds in the past or future. The verifier accepts canonical `X-Avatcado-*` headers and the legacy `X-Vatly-*` pair. Conflicting headers fail.
 
 ```python
-# Sync client
-response = avatcado.async_vat.validate("DE123456789")
-print(response.data.request_id)  # Track this ID
-print(response.data.status)      # "pending"
+from avatcado import WebhookTest, WebhookVerificationError, verify_webhook
 
-# Async client
-response = await avatcado.async_vat.validate("DE123456789")
+def callback(body, headers, secret):
+    try:
+        event = verify_webhook(body, headers, secret)
+    except WebhookVerificationError:
+        return 400
+    if isinstance(event, WebhookTest):
+        return 204
+    return 503  # Keep business events pending until a durable handler is connected
 ```
 
-### `avatcado.async_vat.validate_batch()`
+The [SQLite receiver](examples/webhook_receiver.py) records `ValidationCompleted`, `ValidationFailed` and `BatchCompleted` once across repeated deliveries. Use `event.meta.request_id` for a single job or `event.data.batch_id` for a batch. Those signed IDs persist across replays. `event.delivery_id` is an unsigned diagnostic header. A timestamp check alone cannot prevent duplicates within the acceptance window. Treat `UnknownWebhookEvent` as unhandled. Use `signed_webhook_headers` from `avatcado.testing` with a local synthetic secret for offline tests.
 
-Submit multiple VAT numbers for async validation.
+## Errors, limits and retries
 
-```python
-response = avatcado.async_vat.validate_batch(
-    ["DE123456789", "NL987654321B01", "XX000"],
-    requester_vat_number="NL987654321B01",  # optional
-)
-print(response.data.batch_id)   # Track this ID (None when every item was rejected)
-print(response.data.accepted)   # Number queued
+Catch specific failures before the base `AvatcadoError`. Read `code`, `status_code`, `request_id`, `docs_url`, `rate_limit` and `retry_after` for diagnosis. `status_code` is zero for transport failures. `details`, `vat_number`, `requester_vat_number` and `eori_number` may contain customer input. Keep these out of logs, traces and metric labels. Error messages are sanitized locally. Treat server-provided fields and raw JSON as untrusted.
 
-for item in response.data.rejected:  # Items with invalid format, never queued
-    print(item.vat_number, item.error_code, item.error_message)
-```
+| Exception | Handling |
+| --- | --- |
+| `ValidationError` | Check format or parameters. Examine `code` before asking someone to change their number |
+| `AuthenticationError` | Check the key, permissions and plan, including `tier_insufficient` |
+| `UpstreamError` | Retry or review later. A recorded failure can carry `validation_id` |
+| `RateLimitError` | Check `retry_after` and the monthly `plan`, `limit`, `resets_at` and `upgrade_url` when supplied |
+| `RequestTimeoutError` or `NetworkError` | Keep the outcome pending. A write might already have succeeded |
+| `RequestCancelledError` | A synchronous cancellation event was set |
+| `ResponseError` | Malformed response or unexpected redirect. Preserve the request ID for support |
+| `WebhookVerificationError` | Reject an invalid, expired or malformed callback |
+| `AvatcadoError` | Other API errors such as `not_found`, `webhook_not_configured` or `internal_error` |
 
-Rejected items are flat: `vat_number`, `error_code` and `error_message`.
+`rate_limit` exposes `limit`, `remaining`, `reset`, `burst_limit`, `burst_remaining` and `retry_after`. Unsent headers give `None`. Client-side errors have no `rate_limit` object.
 
-### `avatcado.rates.list()`
+- `timeout=30` is the HTTPX timeout in seconds for each I/O phase. Set `total_timeout=10` for one budget across attempts and delays. Async budgets cancel in-flight work. For synchronous access pass a `threading.Event` as `cancel_event`. Cancellation and deadlines are checked between blocking operations and response chunks. An already blocking call can finish later.
+- `max_retries=0` disables retries. When enabled, GET requests can retry timeouts, network errors, 502, 503 and 504 responses. Every method may retry an explicit `429 burst_limit_exceeded` rejection. Monthly quota failures never retry automatically. Request IDs serve tracing only. Check delivery history before repeating an ambiguous write.
+- `Retry-After` takes priority over randomized exponential backoff from 0.5 to 8 seconds. Delays over `max_retry_delay` (default 60 seconds) or outside the remaining budget surface the failure immediately.
+- `transport=` accepts an `httpx.BaseTransport` or `httpx.AsyncBaseTransport`. The client closes its transport. A custom transport receives complete requests and must protect credentials and query strings. `trust_env=False` disables HTTPX environment configuration. Redirects are rejected. Use `base_url` only for an endpoint you trust with your credentials.
 
-List VAT rates for all supported countries. Both rates calls accept an optional `request_id` keyword.
+## Compatibility and development
 
-```python
-result = avatcado.rates.list()
+The SDK targets Python 3.9 through 3.15. Prefer a maintained Python runtime for new applications. HTTPX is the HTTP dependency. Python 3.9 additionally uses typing-extensions. Public models are typed dataclasses with `py.typed` support.
 
-for rate in result.data:
-    print(f"{rate.country_name}: {rate.standard_rate}%")
-```
+We use semantic versioning. Within a stable major release we preserve documented imports, method signatures and positional constructors. Before 1.0, incompatible changes require a minor release and migration notes. Deprecations are announced in the changelog with a replacement before removal. Use `item.error.vat_number` in place of deprecated `item.meta.vat_number`. Underscore-prefixed modules are internal.
 
-### `avatcado.rates.get(country_code)`
-
-Get VAT rates for a specific country.
-
-```python
-result = avatcado.rates.get("NL")
-
-print(result.data.standard_rate)  # 21
-print(result.data.other_rates)    # [OtherRate(rate=9, type="reduced"), ...]
-```
-
-### `avatcado.eori.validate(eori_number)`
-
-Check an EORI number (the customs identifier a business needs to import or export goods). GB numbers are checked with HMRC; numbers from the 27 EU member states and XI are checked with the European Commission's EORI validation service. An EORI number is a separate registration from a VAT number.
-
-```python
-result = avatcado.eori.validate(
-    "GB123456789000",
-    cache=False,  # optional: skip the cache and ask the register again
-)
-
-print(result.data.valid)          # True
-print(result.data.eori_number)    # "GB123456789000"
-print(result.data.company)        # None when the holder published no details
-print(result.meta.source)         # "hmrc" or "ec_eos"
-print(result.meta.source_status)  # "live", "cached" or "unavailable"
-```
-
-`company` is `None` for many valid numbers: both registers publish a name and address only when the holder consented. Spaces, dots, dashes and casing are normalized by the API, and a Greek number sent with the VAT prefix `EL` is checked under the EORI prefix `GR`.
-
-When the register is down, the API serves the most recent stored answer with `source_status` `"unavailable"`, or raises `UpstreamError` when it has none. With `cache=False` a stored answer is never served.
-
-A malformed number raises `ValidationError` with code `invalid_eori_format`. One number per call; there is no batch or async-delivery variant. `AsyncAvatcado` has the same method: `await avatcado.eori.validate(...)`.
-
-## Async Usage
-
-```python
-from avatcado import AsyncAvatcado
-
-async with AsyncAvatcado("avat_live_...") as avatcado:
-    result = await avatcado.vat.validate("NL123456789B01")
-    print(result.data.valid)
-
-    rates = await avatcado.rates.list()
-    for rate in rates.data:
-        print(f"{rate.country_name}: {rate.standard_rate}%")
-```
-
-## Error Handling
-
-The SDK raises typed exceptions for all error conditions. Use `try`/`except` with specific exception classes:
-
-```python
-from avatcado import (
-    Avatcado,
-    AvatcadoError,
-    AuthenticationError,
-    ValidationError,
-    RateLimitError,
-    UpstreamError,
-)
-
-avatcado = Avatcado("avat_live_...")
-
-try:
-    result = avatcado.vat.validate("INVALID")
-except RateLimitError as e:
-    print(f"Rate limited. Retry after {e.retry_after}s")
-except UpstreamError as e:
-    print(f"Tax authority unavailable for {e.vat_number}. Retry after {e.retry_after}s")
-    print(f"Failed attempt recorded as {e.validation_id}")
-except AuthenticationError as e:
-    print("Invalid API key or insufficient plan")
-except ValidationError as e:
-    print(f"Invalid input: {e.message}")
-    if e.details:
-        for d in e.details:
-            print(f"  {d['field']}: {d['message']}")
-except AvatcadoError as e:
-    print(e.message, e.code, e.status_code)
-```
-
-### Error Classes
-
-| Class | Trigger Codes |
-|-------|---------------|
-| `AuthenticationError` | `unauthorized`, `tier_insufficient`, `forbidden`, `key_revoked` |
-| `ValidationError` | `invalid_vat_format`, `invalid_eori_format`, `missing_parameter`, `validation_error`, `invalid_json` |
-| `RateLimitError` | `rate_limit_exceeded`, `burst_limit_exceeded` |
-| `UpstreamError` | `upstream_unavailable`, `upstream_member_state_unavailable` |
-| `AvatcadoError` | Base class for all errors, including `timeout`, `network_error`, `parse_error`, `unknown_error`, `internal_error`, `not_found`, `webhook_not_configured` |
-
-### Error Properties
-
-```python
-e.message               # Human-readable message
-e.code                  # Machine-readable code (e.g. "unauthorized", "rate_limit_exceeded")
-e.status_code           # HTTP status (0 for network/timeout errors)
-e.request_id            # Request ID (string or None)
-e.docs_url              # Link to error documentation (string, empty if not provided)
-e.details               # Validation details: list of {"field": ..., "message": ...} dicts, or None
-e.vat_number            # Normalized VAT number from the failed request (string or None)
-e.eori_number           # Normalized EORI number, on errors from eori.validate() (string or None)
-e.requester_vat_number  # Normalized requester VAT number from the request (string or None)
-e.retry_after           # Seconds from the Retry-After header (float or None)
-```
-
-`vat_number` and `requester_vat_number` are echoed by the API on validation, rate-limit, upstream and server errors from the single-number validation endpoints (`vat.validate()`, `async_vat.validate()`), including `tier_insufficient` and `webhook_not_configured` from the async endpoint. They are `None` when the API rejected the request before reading it (`unauthorized`, `forbidden`, `key_revoked`), on batch-level errors (per-item batch errors carry `item.error.vat_number` instead), when no VAT number was submitted, and on responses from API versions that predate these fields.
-
-`UpstreamError` additionally exposes `e.validation_id` (string or None): the identifier of the recorded failed validation attempt. It is present only for `upstream_unavailable` / `upstream_member_state_unavailable` and never in test mode.
-
-A response that is not JSON (a gateway answering for the API) raises `AvatcadoError` with code `unknown_error` and the HTTP status, and still carries `request_id` and `retry_after` from the headers. A `2xx` body that does not have the documented shape raises `AvatcadoError` with code `parse_error`. Every failure is an `AvatcadoError`; the SDK raises no bare `KeyError` or `TypeError` for a response it cannot read.
-
-### Timeouts and retries
-
-`timeout` is per attempt, in seconds. The default is 30. A single validation normally answers in one to three seconds, but when VIES is slow the API keeps retrying it on your behalf and can take longer than 30 seconds to answer. The SDK then raises `AvatcadoError` with code `timeout` and `status_code` 0. Raise `timeout` if you would rather wait, or set `max_retries` to have the SDK try again.
-
-Retries are off by default. Set `max_retries` to turn them on:
-
-```python
-avatcado = Avatcado(
-    "avat_live_...",
-    max_retries=2,         # extra attempts, default 0
-    max_retry_delay=60.0,  # seconds, longest wait before one retry, default 60
-)
-```
-
-| Failure | Retried on |
-|---|---|
-| `burst_limit_exceeded` (429) | every method |
-| any `503` | every method |
-| `timeout`, `network_error`, `502`, `504` | GET only: `vat.validate`, `rates.list`, `rates.get`, `eori.validate` |
-| everything else, including `rate_limit_exceeded` | never |
-
-A POST that timed out may already have been accepted, so `vat.validate_batch()` and both `async_vat` methods are not retried after a timeout or a dropped connection.
-
-The SDK waits for `Retry-After` when the API sends it, and otherwise 0.5 seconds doubling up to 8 seconds, with jitter. An error whose `Retry-After` is longer than `max_retry_delay` is raised at once: the monthly quota, and a register outage, where the API asks for 300 seconds. Every error exposes `retry_after` (seconds, or `None`), so you can schedule those yourself. `AsyncAvatcado` takes the same arguments and waits with `asyncio.sleep`.
-
-## Test Mode
-
-Use test API keys (`avat_test_*`) to validate without hitting real tax authorities.
-
-```python
-avatcado = Avatcado("avat_test_...")
-result = avatcado.vat.validate("NL123456789B01")
-print(result.meta.mode)  # "test"
-```
-
-| Magic VAT Number | Result |
-|-----------------|--------|
-| `NL123456789B01` | Valid, with company info |
-| `XX000000000` | Invalid format error |
-| `DE555555555` | Valid, served from stale cache: `source_status` `"unavailable"`, `stale` `True` |
-| `RO555555555` | Valid via national registry fallback: `source` `"anaf"`, `source_status` `"fallback"`, no consultation number |
-
-`eori.validate()` has its own test numbers: `NL111111111` (valid, with company), `NL222222222` (valid, `company` `None`), `NL000000000` (not valid) and `NL999999999` (`upstream_unavailable`).
-
-See the [test mode docs](https://docs.avatcado.com/test-mode) for the full list of magic numbers.
-
-## Configuration
-
-```python
-# String API key
-avatcado = Avatcado("avat_live_...")
-
-# Keyword arguments
-avatcado = Avatcado(
-    api_key="avat_live_...",
-    base_url="https://api.avatcado.com",  # default
-    timeout=30.0,                       # seconds per attempt, default
-    max_retries=0,                      # default, see "Timeouts and retries"
-    max_retry_delay=60.0,               # seconds, default
-)
-
-# Environment variable fallback
-# Set AVATCADO_API_KEY=avat_live_... and omit the key:
-avatcado = Avatcado()
-```
-
-The client also supports context managers for proper resource cleanup:
-
-```python
-with Avatcado("avat_live_...") as avatcado:
-    result = avatcado.vat.validate("NL123456789B01")
-```
-
-## Type Hints
-
-The package includes a `py.typed` marker (PEP 561) for full type checking support.
-
-```python
-from avatcado import (
-    Avatcado,
-    AsyncAvatcado,
-    ValidateResponse,
-    BatchValidateResponse,
-    BatchResultSuccess,
-    BatchResultError,
-    Company,
-    VatValidationResult,
-    ResponseMeta,
-    BatchItemMeta,
-    SourceStatus,
-    RateLimitInfo,
-    VatRate,
-    OtherRate,
-    ListRatesResponse,
-    GetRateResponse,
-    BatchSummary,
-    AsyncValidateResponse,
-    AsyncBatchValidateResponse,
-    AsyncBatchRejectedItem,
-    EoriValidateResponse,
-    EoriValidationResult,
-    EoriResponseMeta,
-    EoriSourceStatus,
-    is_batch_success,
-)
-```
-
-## Development
-
-```bash
-pip install -e ".[dev]"
-pytest              # unit tests, HTTP mocked
-ruff check . && black --check . && mypy src
-```
-
-`tests/test_live.py` runs the SDK against a real API in test mode. It is skipped unless a test key is set:
-
-```bash
-AVATCADO_TEST_API_KEY=avat_test_... pytest tests/test_live.py
-```
-
-Test keys use no quota and never reach a tax authority. Set `AVATCADO_BASE_URL` to point the suite at another host.
-
-## Requirements
-
-- Python >= 3.9
-- [httpx](https://www.python-httpx.org/) >= 0.27 (sole runtime dependency)
-
-## License
-
-MIT
+See [development and release checks](CONTRIBUTING.md), [security reporting](SECURITY.md) and the [MIT license](LICENSE).

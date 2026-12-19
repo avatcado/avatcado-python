@@ -1,47 +1,104 @@
 name: CI
-
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
-  # Lint, format and types run on one Python version: the tools format and infer slightly
-  # differently between their own releases, and older Pythons get older releases.
   lint:
-    runs-on: ubuntu-latest
+    name: Lint and types
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.13"
-          cache: pip
-      - run: pip install -e ".[dev]"
+      - run: python -m pip install -e ".[dev]"
       - run: ruff check .
       - run: black --check .
-      - run: mypy src
+      - run: mypy src examples scripts
 
   test:
-    runs-on: ${{ matrix.os }}
+    name: Python ${{ matrix.python }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest]
-        python-version: ["3.10", "3.11", "3.12", "3.13"]
-        include:
-          # Python 3.9 is past end of life and has no build for the newest runner image.
-          - os: ubuntu-24.04
-            python-version: "3.9"
+        python: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          python-version: ${{ matrix.python-version }}
-          cache: pip
-      - run: pip install -e ".[dev]"
-      # tests/test_live.py runs against the real API in test mode when this secret exists,
-      # and is skipped when it does not (forks, or before the secret is added).
-      - run: pytest
-        env:
-          AVATCADO_TEST_API_KEY: ${{ secrets.AVATCADO_TEST_API_KEY }}
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install -e ".[dev]"
+      - run: python scripts/verify_tests.py
+
+  verify:
+    name: Verify package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+      - name: Prepare offline consumer dependencies and the published baseline
+        run: |
+          python -m pip install build mypy
+          python -m pip download --only-binary=:all: --dest "$RUNNER_TEMP/deps" hatchling httpx typing-extensions
+          python -m pip download --only-binary=:all: --no-deps --dest "$RUNNER_TEMP/base" avatcado==0.7.0
+      - name: Build and verify both distributions
+        run: |
+          python -m build --outdir "$RUNNER_TEMP/dist"
+          python scripts/verify_release.py --artifacts "$RUNNER_TEMP/dist" \
+            --wheelhouse "$RUNNER_TEMP/deps" \
+            --baseline "$RUNNER_TEMP/base/avatcado-0.7.0-py3-none-any.whl"
+      - name: Identify the verified wheel distribution
+        id: wheel
+        shell: bash
+        run: |
+          set -euo pipefail
+          files=("$RUNNER_TEMP"/dist/*.whl)
+          [[ ${#files[@]} == 1 && -f "${files[0]}" && ! -L "${files[0]}" ]]
+          file="${files[0]}"
+          name=$(basename "$file")
+          [[ "$name" =~ ^[a-z0-9.-]+$ ]]
+          echo "file=$name" >> "$GITHUB_OUTPUT"
+          echo "digest=$(sha256sum "$file" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: candidate-${{ github.sha }}-${{ steps.wheel.outputs.digest }}-${{ steps.wheel.outputs.file }}
+          path: ${{ runner.temp }}/dist/${{ steps.wheel.outputs.file }}
+          if-no-files-found: error
+          retention-days: 7
+      - name: Identify the verified sdist distribution
+        id: sdist
+        shell: bash
+        run: |
+          set -euo pipefail
+          files=("$RUNNER_TEMP"/dist/*.tar.gz)
+          [[ ${#files[@]} == 1 && -f "${files[0]}" && ! -L "${files[0]}" ]]
+          file="${files[0]}"
+          name=$(basename "$file")
+          [[ "$name" =~ ^[a-z0-9.-]+$ ]]
+          echo "file=$name" >> "$GITHUB_OUTPUT"
+          echo "digest=$(sha256sum "$file" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: candidate-${{ github.sha }}-${{ steps.sdist.outputs.digest }}-${{ steps.sdist.outputs.file }}
+          path: ${{ runner.temp }}/dist/${{ steps.sdist.outputs.file }}
+          if-no-files-found: error
+          retention-days: 7

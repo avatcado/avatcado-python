@@ -1,18 +1,9 @@
-"""Runs the SDK against a real Avatcado API in test mode.
-
-Test keys never reach a register and use no quota, and the magic numbers below give fixed
-answers (https://docs.avatcado.com/test-mode).
-
-    AVATCADO_TEST_API_KEY=avat_test_... pytest tests/test_live.py
-    AVATCADO_BASE_URL=http://localhost:8787   (optional, for a locally running API)
-
-Skipped when AVATCADO_TEST_API_KEY is not set.
-"""
+"""Explicit gateway checks. The gateway owns account setup and revision checks."""
 
 from __future__ import annotations
 
 import os
-from typing import Optional
+import re
 
 import pytest
 
@@ -27,19 +18,31 @@ from avatcado import (
     is_batch_success,
 )
 
-KEY = os.environ.get("AVATCADO_TEST_API_KEY", "")
-BASE_URL: Optional[str] = os.environ.get("AVATCADO_BASE_URL") or None
+KEY = "avat_test_sdk_fixture"
 REQUESTER = "NL123456789B01"
 
-pytestmark = pytest.mark.skipif(not KEY, reason="AVATCADO_TEST_API_KEY is not set")
+
+def gateway_url() -> str:
+    base = os.environ.get("AVATCADO_BASE_URL", "")
+    match = re.fullmatch(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})", base)
+    if not match or int(match[1]) > 65535:
+        raise pytest.UsageError("Set AVATCADO_BASE_URL to http://127.0.0.1:<port>")
+    return base
+
+
+@pytest.fixture(scope="module", autouse=True)
+def require_gateway(request: pytest.FixtureRequest) -> None:
+    if not request.config.getoption("--gateway"):
+        pytest.skip("Run with --gateway to exercise the loopback test gateway")
+    gateway_url()
 
 
 def client(api_key: str = KEY) -> Avatcado:
-    return Avatcado(api_key, base_url=BASE_URL)
+    return Avatcado(api_key, base_url=gateway_url(), trust_env=False)
 
 
 def async_client(api_key: str = KEY) -> AsyncAvatcado:
-    return AsyncAvatcado(api_key, base_url=BASE_URL)
+    return AsyncAvatcado(api_key, base_url=gateway_url(), trust_env=False)
 
 
 def test_runs_with_a_test_key_only() -> None:
