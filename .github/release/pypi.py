@@ -8,6 +8,8 @@ import io
 import json
 import os
 import re
+import signal
+import socket
 import stat
 import sys
 import tarfile
@@ -15,6 +17,7 @@ import time
 import zipfile
 from datetime import datetime, timezone
 from email.parser import BytesHeaderParser
+from email.utils import format_datetime, parsedate_to_datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -29,6 +32,8 @@ PART = r"(?:0|[1-9][0-9]{0,7})"
 VERSION = rf"{PART}\.{PART}\.{PART}"
 KINDS = ("wheel", "sdist")
 LIMIT = 25 * 1024 * 1024
+READBACK_SECONDS = 480
+POLL_INTERVAL = 10
 SIMPLE = "https://pypi.org/simple/avatcado/"
 FIELDS = (
     "commit",
@@ -44,6 +49,15 @@ FIELDS = (
 
 class Rejected(Exception):
     """Do not publish if there is conflicting or incomplete evidence."""
+
+
+class Unconfirmed(Rejected):
+    """Public verification could not finish within the read-only window."""
+
+
+class TemporaryRead(Exception):
+    def __init__(self, wait=0):
+        self.wait = wait
 
 
 def require(condition):
@@ -320,7 +334,7 @@ def release_state(release, read):
     require(versions and version_tuple(version) >= max(map(version_tuple, versions)))
     require(len(versions) == len(set(versions)))
     expected = {name: kind for kind, name in filenames(release).items()}
-    present = set()
+    downloads = {}
     listed = set()
     for entry in index["files"]:
         filename = entry["filename"]
@@ -330,9 +344,10 @@ def release_state(release, read):
         if match[1] != version:
             continue
         kind = expected[filename]
-        require(kind not in present and entry["yanked"] is False)
+        require(kind not in downloads and entry["yanked"] is False)
         digest = release[kind + "_digest"]
-        require(entry["hashes"]["sha256"] == digest and 0 < entry["size"] <= LIMIT)
+        require(entry["hashes"]["sha256"] == digest)
+        require(type(entry["size"]) is int and 0 < entry["size"] <= LIMIT)
         url = entry["url"]
         require(
             re.fullmatch(
@@ -341,17 +356,35 @@ def release_state(release, read):
                 url,
             )
         )
-        blob = read(url)
-        require(len(blob) == entry["size"] and sha(blob) == digest)
         proof = f"https://pypi.org/integrity/avatcado/{version}/{filename}/provenance"
         require(entry.get("provenance") == proof)
-        verify_provenance(read(proof), filename, digest)
-        present.add(kind)
+        downloads[kind] = (url, entry["size"], digest, proof, filename)
     require(listed == set(versions))
-    return present
+    # Check the whole listing for conflicts before any potentially lagging download.
+    for url, size, digest, proof, filename in downloads.values():
+        blob = read(url)
+        require(len(blob) == size and sha(blob) == digest)
+        verify_provenance(read(proof), filename, digest)
+    return set(downloads)
 
 
-def get_bytes(url, token=None):
+def retry_after(headers):
+    values = headers.get_all("Retry-After", [])
+    if not values:
+        return 0
+    require(len(values) == 1)
+    value = values[0]
+    if re.fullmatch(r"[0-9]{1,10}", value):
+        return int(value)
+    try:
+        date = parsedate_to_datetime(value)
+        require(format_datetime(date, usegmt=True) == value)
+    except (TypeError, ValueError, OverflowError):
+        raise Rejected() from None
+    return max(0, date.timestamp() - time.time())
+
+
+def get_bytes(url, token=None, *, remaining=None):
     """Fixed HTTPS hosts, no redirects and no ambient credentials or proxy selection."""
     target = urlsplit(url)
     require(target.scheme == "https" and not target.fragment)
@@ -366,12 +399,19 @@ def get_bytes(url, token=None):
         require(target.netloc in ("pypi.org", "files.pythonhosted.org"))
         if url == SIMPLE:
             headers["Accept"] = "application/vnd.pypi.simple.v1+json"
-    connection = http.client.HTTPSConnection(target.netloc, timeout=15)
+    timeout = 15
+    if remaining is not None:
+        require(token is None and remaining > 0)
+        timeout = min(timeout, remaining)
+    connection = http.client.HTTPSConnection(target.netloc, timeout=timeout)
     try:
         path = target.path + ("?" + target.query if target.query else "")
         connection.request("GET", path, headers=headers)
         response = connection.getresponse()
-        if response.status in (404, 429) or response.status >= 500:
+        if remaining is not None:
+            if response.status in (404, 408, 429) or 500 <= response.status < 600:
+                raise TemporaryRead(retry_after(response.headers))
+        elif response.status in (404, 429) or response.status >= 500:
             raise OSError("Temporary read failure")
         require(response.status == 200)
         return bounded(response)
@@ -379,17 +419,57 @@ def get_bytes(url, token=None):
         connection.close()
 
 
-def reconcile(release, read, delay):
-    """Wait for public index propagation, without any further upload attempt."""
-    for attempt in range(8):
-        if attempt:
-            delay(5)
-        try:
-            if release_state(release, read) == set(KINDS):
-                return
-        except (OSError, http.client.HTTPException):
-            pass
-    raise Rejected()
+def reconcile(release, read, delay, *, clock=time.monotonic):
+    """Poll public GETs only. Every successful snapshot must verify both files."""
+    end = clock() + READBACK_SECONDS
+
+    def expire(*_):
+        raise Unconfirmed()
+
+    def remaining():
+        left = end - clock()
+        if left <= 0:
+            raise Unconfirmed()
+        return left
+
+    def fetch(url):
+        left = remaining()
+        raw = read(url, remaining=left) if read is get_bytes else read(url)
+        remaining()
+        if raw is None:
+            raise TemporaryRead()
+        return raw
+
+    # This standalone Linux step needs a wall timer too. Socket timeouts alone
+    # cannot bound DNS resolution or a peer that trickles bytes indefinitely.
+    require(signal.getitimer(signal.ITIMER_REAL) == (0, 0))
+    previous = signal.signal(signal.SIGALRM, expire)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, READBACK_SECONDS)
+        wait = 0
+        for _ in range(READBACK_SECONDS // POLL_INTERVAL):
+            if wait >= remaining():
+                break
+            if wait:
+                delay(wait)
+            wait = POLL_INTERVAL
+            try:
+                present = release_state(release, fetch)
+            except TemporaryRead as error:
+                wait = max(wait, error.wait)
+            except socket.gaierror as error:
+                if error.errno != socket.EAI_AGAIN:
+                    raise
+            except (TimeoutError, ConnectionError, http.client.IncompleteRead):
+                continue
+            else:
+                remaining()
+                if present == set(KINDS):
+                    return
+        raise Unconfirmed()
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
 
 
 def stage(env, release, present, data):
@@ -445,6 +525,11 @@ if __name__ == "__main__":
     try:
         require(len(sys.argv) == 2)
         dispatch(sys.argv[1], os.environ)
+    except Unconfirmed:
+        sys.exit(
+            "PyPI readback incomplete. Check both downloads and attestations independently. "
+            "Do not repeat the upload."
+        )
     except Exception:
         sys.exit(
             "Release verification failed. Check the reviewed files, grant and registry state."

@@ -2,15 +2,21 @@
 
 import base64
 import hashlib
+import http.client
 import io
 import json
 import runpy
+import signal
+import socket
+import ssl
+import sys
 import tarfile
 import tempfile
 import unittest
 import zipfile
 from copy import deepcopy
 from datetime import datetime, timezone
+from email.message import Message
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -524,6 +530,212 @@ class Registry(Fixture):
                 self.state(records)
 
 
+class Readback(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.elapsed = 0
+        self.waits = []
+        self.complete = self.publication("wheel", "sdist")
+        self.ready = self.registry(self.complete)
+        self.wheel = next(
+            item for item in self.complete[SIMPLE]["files"] if item["filename"] == FILES["wheel"]
+        )
+
+    def delay(self, seconds):
+        self.waits.append(seconds)
+        self.elapsed += seconds
+
+    def poll(self, read, delay=None):
+        policy.reconcile(self.release, read, delay or self.delay, clock=lambda: self.elapsed)
+
+    def test_partial_snapshots_must_converge_without_combining_or_staging_files(self):
+        current = None
+        prior = self.registry(self.publication())
+
+        def read(url):
+            nonlocal current
+            if url == SIMPLE:
+                if self.elapsed < 60:
+                    return prior(url)
+                kind = "wheel" if self.elapsed < 120 else "sdist"
+                current = (
+                    self.registry(self.publication(kind)) if self.elapsed < 180 else self.ready
+                )
+            return current(url)
+
+        self.poll(read)
+        self.assertEqual(self.waits, [10] * 18)
+        self.assertFalse((self.root / "pypi-dist").exists())
+        self.assertFalse(self.output.read_text())
+
+    def test_http_lag_retries_only_anonymous_gets_and_honors_both_retry_after_forms(self):
+        first = self.wheel
+        replies = [
+            (SIMPLE, 404, []),
+            (first["url"], 404, []),
+            (first["provenance"], 404, []),
+            (SIMPLE, 408, []),
+            (SIMPLE, 429, ["55"]),
+            (SIMPLE, 503, ["Sat, 19 Dec 2026 13:02:30 GMT"]),
+        ]
+        with patch("http.client.HTTPSConnection") as connector, patch("time.time") as wall:
+            wall.side_effect = lambda: NOW.timestamp() + self.elapsed
+            conn = connector.return_value
+            response = conn.getresponse.return_value
+
+            def request(method, path, *, headers):
+                self.assertEqual(method, "GET")
+                self.assertNotIn("authorization", {name.lower() for name in headers})
+                url = "https://" + connector.call_args.args[0] + path
+                response.headers = Message()
+                response.status = 200
+                response.read.return_value = self.ready(url)
+                if replies and url == replies[0][0]:
+                    _, response.status, values = replies.pop(0)
+                    for value in values:
+                        response.headers["Retry-After"] = value
+
+            conn.request.side_effect = request
+            self.poll(policy.get_bytes)
+            self.assertFalse(replies)
+            self.assertEqual(self.waits, [10, 10, 10, 10, 55, 55])
+            self.assertEqual(conn.close.call_count, connector.call_count)
+
+    def test_backoff_cannot_be_ignored_or_exceed_the_budget(self):
+        with patch("http.client.HTTPSConnection") as connector:
+            response = connector.return_value.getresponse.return_value
+            response.status = 429
+            for values in (["480"], ["99999"], ["-1"], ["soon"], ["1", "3"]):
+                with self.subTest(values=values):
+                    response.headers = Message()
+                    for value in values:
+                        response.headers["Retry-After"] = value
+                    with self.assertRaises(policy.Rejected):
+                        self.poll(policy.get_bytes)
+                    self.assertFalse(self.waits)
+            self.assertEqual(connector.call_count, 5)
+
+    def test_bad_evidence_fails_before_backoff_even_if_another_file_is_unavailable(self):
+        for change in (
+            {"hashes": {"sha256": "0" * 64}},
+            {"yanked": True},
+            {"provenance": "https://other.invalid/proof"},
+            {"size": True},
+        ):
+            records = deepcopy(self.complete)
+            records[SIMPLE]["files"][-1].update(change)
+
+            def read(url):
+                if url != SIMPLE:
+                    raise TimeoutError()
+                return self.registry(records)(url)
+
+            with self.subTest(change=change), self.assertRaises(policy.Rejected):
+                self.poll(read)
+            self.assertFalse(self.waits)
+
+    def test_untrusted_or_invalid_answers_are_terminal(self):
+        file = self.wheel
+        for url in (SIMPLE, file["url"], file["provenance"]):
+            with self.subTest(url=url), self.assertRaises((ValueError, policy.Rejected)):
+                self.poll(self.registry({**self.complete, url: b"bad"}))
+        for error in (
+            ssl.SSLError(),
+            http.client.BadStatusLine("bogus"),
+            PermissionError(),
+            socket.gaierror(socket.EAI_NONAME, "unknown host"),
+        ):
+            with self.subTest(error=type(error)), self.assertRaises(type(error)):
+                self.poll(lambda _: (_ for _ in ()).throw(error))
+        with patch("http.client.HTTPSConnection") as connector:
+            for status in (301, 401, 403, 410, 600):
+                connector.return_value.getresponse.return_value.status = status
+                with self.subTest(status=status), self.assertRaises(policy.Rejected):
+                    self.poll(policy.get_bytes)
+        self.assertFalse(self.waits)
+
+    def test_temporary_reads_recover_but_cannot_poll_forever(self):
+        errors = [
+            TimeoutError(),
+            ConnectionResetError(),
+            http.client.IncompleteRead(b""),
+            socket.gaierror(socket.EAI_AGAIN, "temporary resolver error"),
+        ]
+
+        def read(url):
+            if errors:
+                raise errors.pop()
+            return self.ready(url)
+
+        self.poll(read)
+        self.assertEqual(self.waits, [10, 10, 10, 10])
+        self.elapsed = 0
+        self.waits.clear()
+        with self.assertRaises(policy.Unconfirmed):
+            self.poll(lambda _: None)
+        self.assertEqual(self.waits, [10] * 47)
+        self.assertEqual(self.elapsed, 470)
+
+    def test_newer_release_during_propagation_blocks_without_downloading(self):
+        newer = deepcopy(self.complete)
+        newer[SIMPLE]["versions"].append("0.9.0")
+        newer[SIMPLE]["files"].append({"filename": "avatcado-0.9.0.tar.gz"})
+        reads = []
+
+        def read(url):
+            reads.append(url)
+            return self.registry(newer if self.elapsed else self.publication())(url)
+
+        with self.assertRaises(policy.Rejected):
+            self.poll(read)
+        self.assertEqual(self.waits, [10])
+        self.assertEqual(reads, [SIMPLE, SIMPLE])
+
+    def test_slow_sleep_or_read_prevents_further_gets_and_late_success(self):
+        reads = []
+
+        def oversleep(_):
+            self.elapsed = 480
+
+        with self.assertRaises(policy.Unconfirmed):
+            self.poll(lambda url: reads.append(url), oversleep)
+        self.assertEqual(reads, [SIMPLE])
+        self.elapsed = 0
+        last = self.complete[SIMPLE]["files"][-1]["provenance"]
+
+        def late(url):
+            if url == last:
+                self.elapsed = 481
+            return self.ready(url)
+
+        with self.assertRaises(policy.Unconfirmed):
+            self.poll(late)
+        self.assertFalse(self.waits)
+
+    def test_socket_timeout_shrinks_and_process_deadline_interrupts_a_stalled_read(self):
+        previous = signal.getsignal(signal.SIGALRM)
+        with patch("http.client.HTTPSConnection") as connector, patch("signal.setitimer") as timer:
+            response = connector.return_value.getresponse.return_value
+            response.status = 200
+
+            def stalled(_):
+                if self.elapsed == 0:
+                    self.elapsed = 478
+                    return self.ready(SIMPLE)
+                signal.getsignal(signal.SIGALRM)(signal.SIGALRM, None)
+
+            response.read.side_effect = stalled
+            with self.assertRaises(policy.Unconfirmed):
+                self.poll(policy.get_bytes)
+            self.assertEqual([c.kwargs["timeout"] for c in connector.call_args_list], [15, 2])
+            self.assertEqual(
+                [c.args for c in timer.call_args_list],
+                [(signal.ITIMER_REAL, 480), (signal.ITIMER_REAL, 0)],
+            )
+            self.assertIs(signal.getsignal(signal.SIGALRM), previous)
+            self.assertEqual(connector.return_value.close.call_count, 2)
+
+
 class Dispatch(Fixture):
     def publisher(self):
         return {
@@ -547,6 +759,62 @@ class Dispatch(Fixture):
         self.run_step("inspect", self.publication(), self.env)
         self.assertFalse((self.root / "pypi-dist").exists())
         self.assertFalse(self.output.read_text())
+
+    def test_reconcile_cannot_stage_or_upload_even_after_a_lost_response(self):
+        reads = 0
+        complete = self.registry(self.publication("wheel", "sdist"))
+
+        def read(url):
+            nonlocal reads
+            if url == SIMPLE:
+                reads += 1
+                if reads < 10:
+                    raise TimeoutError()
+            return complete(url)
+
+        self.github.clear()
+        with patch("time.sleep") as delay:
+            self.run_step("reconcile", {}, read=read)
+        self.assertEqual(delay.call_count, 9)
+        self.assertFalse((self.root / "pypi-dist").exists())
+        self.assertFalse(self.output.read_text())
+
+    def test_existing_project_lookup_failures_cannot_authorize_upload(self):
+        with patch("http.client.HTTPSConnection") as connector, patch("time.sleep") as delay:
+            for status in (404, 429, 503):
+                connector.return_value.getresponse.return_value.status = status
+                with self.subTest(status=status), self.assertRaises(OSError):
+                    self.run_step("stage", {}, read=policy.get_bytes)
+            delay.assert_not_called()
+            self.assertEqual(connector.call_count, 3)
+            self.assertFalse((self.root / "pypi-dist").exists())
+            self.assertFalse(self.output.read_text())
+
+    def test_cli_reports_incomplete_reads_and_invalid_bytes_without_echoing_secrets(self):
+        for expired in (False, True):
+            with (
+                self.subTest(expired=expired),
+                patch.dict("os.environ", self.publisher(), clear=True),
+                patch.object(sys, "argv", ["pypi.py", "reconcile"]),
+                patch("http.client.HTTPSConnection") as connector,
+                patch("time.sleep"),
+                patch("sys.stdout", new_callable=io.StringIO) as stdout,
+                patch("sys.stderr", new_callable=io.StringIO) as stderr,
+            ):
+                conn = connector.return_value
+                response = conn.getresponse.return_value
+                response.status = 404 if expired else 200
+                response.headers = Message()
+                response.read.return_value = b"untrusted response text"
+                with self.assertRaises(SystemExit) as stopped:
+                    runpy.run_path(str(HERE / "pypi.py"), run_name="__main__")
+                message = str(stopped.exception)
+                self.assertEqual("Do not repeat the upload" in message, expired)
+                self.assertNotIn("untrusted", message)
+                self.assertNotIn("synthetic", message)
+                self.assertEqual(stdout.getvalue() + stderr.getvalue(), "")
+                self.assertEqual(connector.call_count, 48 if expired else 1)
+                self.assertTrue(all(c.args[0] == "GET" for c in conn.request.call_args_list))
 
     def test_exact_fresh_pair_can_be_staged(self):
         self.run_step("stage", self.publication())
