@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.8.1
+
+### Fixed
+
+- Both clients now preserve HTTP status and retry headers if the body stream fails. Incomplete 401 and 429 replies stop immediately. A partial response cannot authorize a write retry.
+- Stream and client cleanup failures no longer replace an active exception or cancellation.
+
 ### Development
 
 - Use compatible pytest-asyncio, Black and Hatchling releases on Python 3.9 while keeping newer tools on Python 3.10 and later. Runtime dependencies are unchanged.
