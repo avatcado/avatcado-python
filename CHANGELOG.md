@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Development
+
+- Use compatible pytest-asyncio, Black and Hatchling releases on Python 3.9 while keeping newer tools on Python 3.10 and later. Runtime dependencies are unchanged.
+- Check the source, examples and verification scripts with mypy on every supported interpreter.
+
 ## 0.8.0
 
 ### Added
