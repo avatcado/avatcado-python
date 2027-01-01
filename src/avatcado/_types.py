@@ -67,10 +67,10 @@ class ResponseMeta:
     ``request_id`` is ``None`` when the server omits it, e.g. on older API versions.
 
     ``source`` names the registry that produced the served data: ``vies``, ``hmrc``, ``bfs``,
-    ``brreg``, ``abr``, a national registry (``anaf``, ``ares``, ``dgfip``, ``fssr``, ``furs``,
-    ``kbo``, ``porezna``, ``prh``, ``rik``, ``vid``) when ``source_status`` is ``"fallback"``,
-    or ``test`` in test mode. It is a free-form string rather than an enum: new registries
-    appear without an SDK release. It is declared last to keep the positional
+    ``brreg``, ``abr``, a national registry (``aeat``, ``anaf``, ``ares``, ``dgfip``, ``fssr``,
+    ``furs``, ``kbo``, ``porezna``, ``prh``, ``rik``, ``skat``, ``vid``) when
+    ``source_status`` is ``"fallback"``, or ``test`` in test mode. The field is a string.
+    New registries appear without an SDK release. It is declared last to keep the positional
     parameter order of earlier releases.
     """
 
